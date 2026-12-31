@@ -1646,16 +1646,36 @@ async def get_atom_feed(
     )
 
 
+FREQUENCY_LABELS = {
+    "daily": "Daily (immediate when a threshold is crossed)",
+    "weekly": "Weekly digest (Mondays)",
+    "monthly": "Monthly digest (1st of month)",
+}
+
+
+def _is_cadence_due_today(frequency: str, today_dt) -> bool:
+    freq = alerts_store.normalize_frequency(frequency)
+    if freq == "daily":
+        return True
+    if freq == "weekly":
+        return today_dt.weekday() == 0  # Monday
+    if freq == "monthly":
+        return today_dt.day == 1  # 1st of month
+    return True
+
+
 class SubscribeRequest(BaseModel):
     email: str
     items: list = []
     thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+    frequency: str = alerts_store.DEFAULT_FREQUENCY
 
 
 class ManageUpdateRequest(BaseModel):
     token: str
     items: list = []
     thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+    frequency: Optional[str] = None
 
 
 def _render_alert_status_page(title: str, heading: str, body_html: str, is_error: bool = False) -> HTMLResponse:
@@ -1692,6 +1712,7 @@ async def get_alerts_config():
         "store": alerts_store.store_backend_name(),
         "from_address": EMAIL_FROM,
         "default_thresholds": DEFAULT_ALERT_THRESHOLDS,
+        "default_frequency": alerts_store.DEFAULT_FREQUENCY,
     }
 
 
@@ -1720,10 +1741,13 @@ async def subscribe_email_alerts(req: SubscribeRequest, request: Request):
 
     items = _normalize_watch_items(req.items)
     thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    frequency = alerts_store.normalize_frequency(req.frequency)
     base_url = _request_base_url(request)
 
     try:
-        subscriber, needs_verification = await alerts_store.upsert_subscription(email, items, thresholds)
+        subscriber, needs_verification = await alerts_store.upsert_subscription(
+            email, items, thresholds, frequency=frequency
+        )
         if needs_verification:
             await send_verification_email(subscriber, base_url=base_url)
             return {
@@ -1763,11 +1787,12 @@ async def verify_email_subscription(token: str = ""):
         else "All tracked Red Hat products"
     )
     thresholds = ", ".join(f"{d}d" for d in sub["thresholds"])
+    cadence = FREQUENCY_LABELS.get(sub.get("frequency", "weekly"), FREQUENCY_LABELS["weekly"])
     return _render_alert_status_page(
         "Subscription Confirmed",
         "Email alerts are now active!",
         f"<p><strong>{html_escape(sub['email'])}</strong> is confirmed.</p>"
-        f"<p><strong>Watching:</strong> {watched}<br><strong>Reminders:</strong> {html_escape(thresholds)} before expiry</p>"
+        f"<p><strong>Watching:</strong> {watched}<br><strong>Reminders:</strong> {html_escape(thresholds)} before expiry<br><strong>Cadence:</strong> {html_escape(cadence)}</p>"
         f'<p><a href="{html_escape(manage_url)}" class="link-danger">Manage preferences or unsubscribe</a></p>',
     )
 
@@ -1806,6 +1831,7 @@ async def manage_alerts_page(token: str = ""):
     selected_json = json.dumps(sub["items"])
     thresholds_json = json.dumps(sub["thresholds"])
     products_json = json.dumps(all_products)
+    current_freq = alerts_store.normalize_frequency(sub.get("frequency"))
     safe_token = html_escape(sub["manage_token"])
     safe_email = html_escape(sub["email"])
 
@@ -1829,6 +1855,15 @@ async def manage_alerts_page(token: str = ""):
       <a href="/" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>Dashboard</a>
     </div>
     <p class="small text-secondary mb-3">Subscribed email: <strong class="text-light">{safe_email}</strong></p>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Delivery Cadence</label>
+      <div class="d-flex gap-3 flex-wrap" id="frequencyRadios">
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="weekly" id="fWeekly" {"checked" if current_freq == "weekly" else ""}><label class="form-check-label small" for="fWeekly">Weekly (Mondays)</label></div>
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="daily" id="fDaily" {"checked" if current_freq == "daily" else ""}><label class="form-check-label small" for="fDaily">Daily (Immediate)</label></div>
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="monthly" id="fMonthly" {"checked" if current_freq == "monthly" else ""}><label class="form-check-label small" for="fMonthly">Monthly (1st of month)</label></div>
+      </div>
+    </div>
 
     <div class="mb-3">
       <label class="form-label small fw-semibold text-uppercase text-secondary">Reminder Lead Times</label>
@@ -1904,6 +1939,7 @@ async def manage_alerts_page(token: str = ""):
       const btn = document.getElementById('saveBtn');
       const msg = document.getElementById('manageMsg');
       const thresholds = [...document.querySelectorAll('#thresholdChecks input:checked')].map(i => Number(i.value));
+      const frequency = document.querySelector('#frequencyRadios input:checked')?.value || 'weekly';
       if (!thresholds.length) {{
         msg.className = 'alert alert-warning py-2 small';
         msg.textContent = 'Select at least one reminder threshold.';
@@ -1926,7 +1962,7 @@ async def manage_alerts_page(token: str = ""):
         const resp = await fetch('/api/alerts/manage', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ token: TOKEN, items, thresholds }})
+          body: JSON.stringify({{ token: TOKEN, items, thresholds, frequency }})
         }});
         const data = await resp.json();
         if (!resp.ok) {{
@@ -1953,10 +1989,17 @@ async def manage_alerts_page(token: str = ""):
 async def update_managed_preferences(req: ManageUpdateRequest):
     items = _normalize_watch_items(req.items)
     thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
-    updated = await alerts_store.update_by_manage_token(req.token.strip(), items, thresholds)
+    updated = await alerts_store.update_by_manage_token(
+        req.token.strip(), items, thresholds, frequency=req.frequency
+    )
     if not updated:
         return JSONResponse(status_code=404, content={"error": "Subscription not found."})
-    return {"status": "updated", "items": updated["items"], "thresholds": updated["thresholds"]}
+    return {
+        "status": "updated",
+        "items": updated["items"],
+        "thresholds": updated["thresholds"],
+        "frequency": updated["frequency"],
+    }
 
 
 def _collect_due_alerts(
@@ -2117,6 +2160,7 @@ class WebhookSubscribeRequest(BaseModel):
     label: str = ""
     items: list = []
     thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+    frequency: str = alerts_store.DEFAULT_FREQUENCY
 
 
 @app.post("/api/webhooks/subscribe")
@@ -2139,6 +2183,7 @@ async def subscribe_webhook(req: WebhookSubscribeRequest, request: Request):
 
     items = _normalize_watch_items(req.items)
     thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    frequency = alerts_store.normalize_frequency(req.frequency)
     base_url = _request_base_url(request)
 
     try:
@@ -2148,6 +2193,7 @@ async def subscribe_webhook(req: WebhookSubscribeRequest, request: Request):
             items=items,
             thresholds=thresholds,
             label=req.label,
+            frequency=frequency,
         )
     except Exception as e:
         logger.error(f"[webhook] store error: {type(e).__name__}: {e}")
@@ -2171,6 +2217,7 @@ async def subscribe_webhook(req: WebhookSubscribeRequest, request: Request):
     return {
         "status": "created" if created else "updated",
         "channel_type": channel_type,
+        "frequency": sub["frequency"],
         "masked_url": mask_webhook_url(sub["webhook_url"]),
         "manage_url": manage_url,
         "message": f"{channel_label} webhook verified and connected! A confirmation card was posted to your channel.",
@@ -2210,6 +2257,7 @@ async def manage_webhook_page(token: str = ""):
     selected_json = json.dumps(sub["items"])
     thresholds_json = json.dumps(sub["thresholds"])
     products_json = json.dumps(all_products)
+    current_freq = alerts_store.normalize_frequency(sub.get("frequency"))
     safe_token = html_escape(sub["manage_token"])
     channel_label = {"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams"}.get(sub["channel_type"], sub["channel_type"])
     safe_target = html_escape(f"{channel_label} ({mask_webhook_url(sub['webhook_url'])})")
@@ -2234,6 +2282,15 @@ async def manage_webhook_page(token: str = ""):
       <a href="/" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>Dashboard</a>
     </div>
     <p class="small text-secondary mb-3">Connected target: <strong class="text-light">{safe_target}</strong></p>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Delivery Cadence</label>
+      <div class="d-flex gap-3 flex-wrap" id="frequencyRadios">
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="weekly" id="fWeekly" {"checked" if current_freq == "weekly" else ""}><label class="form-check-label small" for="fWeekly">Weekly (Mondays)</label></div>
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="daily" id="fDaily" {"checked" if current_freq == "daily" else ""}><label class="form-check-label small" for="fDaily">Daily (Immediate)</label></div>
+        <div class="form-check"><input class="form-check-input" type="radio" name="freq" value="monthly" id="fMonthly" {"checked" if current_freq == "monthly" else ""}><label class="form-check-label small" for="fMonthly">Monthly (1st of month)</label></div>
+      </div>
+    </div>
 
     <div class="mb-3">
       <label class="form-label small fw-semibold text-uppercase text-secondary">Reminder Lead Times</label>
@@ -2309,6 +2366,7 @@ async def manage_webhook_page(token: str = ""):
       const btn = document.getElementById('saveBtn');
       const msg = document.getElementById('manageMsg');
       const thresholds = [...document.querySelectorAll('#thresholdChecks input:checked')].map(i => Number(i.value));
+      const frequency = document.querySelector('#frequencyRadios input:checked')?.value || 'weekly';
       if (!thresholds.length) {{
         msg.className = 'alert alert-warning py-2 small';
         msg.textContent = 'Select at least one reminder threshold.';
@@ -2331,7 +2389,7 @@ async def manage_webhook_page(token: str = ""):
         const resp = await fetch('/api/webhooks/manage', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ token: TOKEN, items, thresholds }})
+          body: JSON.stringify({{ token: TOKEN, items, thresholds, frequency }})
         }});
         const data = await resp.json();
         if (!resp.ok) {{
@@ -2358,18 +2416,29 @@ async def manage_webhook_page(token: str = ""):
 async def update_managed_webhook(req: ManageUpdateRequest):
     items = _normalize_watch_items(req.items)
     thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
-    updated = await alerts_store.update_webhook_by_manage_token(req.token.strip(), items, thresholds)
+    updated = await alerts_store.update_webhook_by_manage_token(
+        req.token.strip(), items, thresholds, frequency=req.frequency
+    )
     if not updated:
         return JSONResponse(status_code=404, content={"error": "Webhook subscription not found."})
-    return {"status": "updated", "items": updated["items"], "thresholds": updated["thresholds"]}
+    return {
+        "status": "updated",
+        "items": updated["items"],
+        "thresholds": updated["thresholds"],
+        "frequency": updated["frequency"],
+    }
 
 
 @app.post("/api/alerts/dispatch")
-async def dispatch_due_alerts(request: Request):
+async def dispatch_due_alerts(request: Request, force: bool = False):
     """Evaluate all verified email subscribers AND registered webhooks against live Red Hat lifecycle dates.
 
-    Intended to be triggered once daily by Cron-Job.org or GitHub Actions with
-    `Authorization: Bearer <ALERT_DISPATCH_SECRET>` (or `X-Dispatch-Secret`).
+    Runs daily via Cron-Job.org or GitHub Actions with `Authorization: Bearer <ALERT_DISPATCH_SECRET>`
+    (or `X-Dispatch-Secret`). Respects each subscriber/webhook's `frequency`:
+    - `daily`: checked every day
+    - `weekly`: dispatched on Mondays (batches all milestones crossed over the week)
+    - `monthly`: dispatched on the 1st of each month
+    Pass `?force=true` to bypass cadence checks during manual testing.
     """
     if not ALERT_DISPATCH_SECRET:
         return JSONResponse(status_code=503, content={"error": "ALERT_DISPATCH_SECRET is not configured."})
@@ -2380,7 +2449,8 @@ async def dispatch_due_alerts(request: Request):
         return JSONResponse(status_code=401, content={"error": "Unauthorized"})
 
     all_products = await _get_all_lifecycle_data(force=True)
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_dt = datetime.now(timezone.utc).date()
+    today_str = today_dt.strftime("%Y-%m-%d")
     base_url = _request_base_url(request)
 
     evaluated_versions: list[dict] = []
@@ -2402,13 +2472,18 @@ async def dispatch_due_alerts(request: Request):
 
     emails_sent = 0
     email_alerts_recorded = 0
+    emails_skipped_cadence = 0
     webhooks_sent = 0
     webhook_alerts_recorded = 0
+    webhooks_skipped_cadence = 0
     errors: list[str] = []
 
     # 1. Dispatch to verified email subscribers (when Resend is configured)
     subscribers = await alerts_store.list_verified_subscribers() if EMAIL_CONFIGURED else []
     for sub in subscribers:
+        if not force and not _is_cadence_due_today(sub.get("frequency"), today_dt):
+            emails_skipped_cadence += 1
+            continue
         try:
             sent_keys = await alerts_store.get_sent_alert_keys(sub["id"])
             due, keys_to_record = _collect_due_alerts(
@@ -2427,6 +2502,9 @@ async def dispatch_due_alerts(request: Request):
     # 2. Dispatch to registered Slack / Microsoft Teams / Discord webhooks
     webhooks = await alerts_store.list_webhook_subscriptions()
     for wh in webhooks:
+        if not force and not _is_cadence_due_today(wh.get("frequency"), today_dt):
+            webhooks_skipped_cadence += 1
+            continue
         try:
             sent_keys = await alerts_store.get_sent_webhook_alert_keys(wh["id"])
             due, keys_to_record = _collect_due_alerts(
@@ -2443,16 +2521,18 @@ async def dispatch_due_alerts(request: Request):
             errors.append(f"webhook:{wh.get('id')}: {type(e).__name__}")
 
     logger.info(
-        f"[alerts] dispatch complete — emails={emails_sent}/{len(subscribers)} "
-        f"webhooks={webhooks_sent}/{len(webhooks)} errors={len(errors)}"
+        f"[alerts] dispatch complete — emails={emails_sent}/{len(subscribers)} (skipped={emails_skipped_cadence}) "
+        f"webhooks={webhooks_sent}/{len(webhooks)} (skipped={webhooks_skipped_cadence}) errors={len(errors)}"
     )
     return {
         "date": today_str,
         "subscribers_checked": len(subscribers),
         "emails_sent": emails_sent,
+        "emails_skipped_cadence": emails_skipped_cadence,
         "alerts_recorded": email_alerts_recorded,
         "webhooks_checked": len(webhooks),
         "webhooks_sent": webhooks_sent,
+        "webhooks_skipped_cadence": webhooks_skipped_cadence,
         "webhook_alerts_recorded": webhook_alerts_recorded,
         "errors": errors,
     }

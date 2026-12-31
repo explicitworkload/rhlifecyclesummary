@@ -143,18 +143,28 @@ def _wrap_email_html(title: str, body_html: str, footer_html: str) -> str:
 </html>"""
 
 
+def _format_frequency_label(freq: Optional[str]) -> str:
+    return {
+        "daily": "Daily (immediate when a threshold is crossed)",
+        "weekly": "Weekly digest (Mondays)",
+        "monthly": "Monthly digest (1st of month)",
+    }.get((freq or "weekly").lower(), "Weekly digest (Mondays)")
+
+
 async def send_verification_email(subscriber: dict, base_url: Optional[str] = None) -> dict:
     root = (base_url or APP_BASE_URL).rstrip("/")
     verify_url = f"{root}/alerts/verify?token={subscriber['verify_token']}"
     unsub_url = f"{root}/alerts/unsubscribe?token={subscriber['manage_token']}"
     watched = _format_watched_summary(subscriber.get("items", []))
     thresholds = ", ".join(f"{d}d" for d in subscriber.get("thresholds", [120, 90, 60, 30]))
+    cadence = _format_frequency_label(subscriber.get("frequency"))
 
     body_html = f"""
       <p style="margin:0 0 14px 0;">Please confirm your email address to activate Red Hat lifecycle expiration alerts.</p>
       <div style="background-color:#16191d;border:1px solid #343a40;border-radius:8px;padding:12px 16px;margin:0 0 20px 0;font-size:13px;">
         <div><strong style="color:#ffffff;">Watching:</strong> {escape(watched)}</div>
         <div style="margin-top:4px;"><strong style="color:#ffffff;">Reminder thresholds:</strong> {escape(thresholds)} before expiry</div>
+        <div style="margin-top:4px;"><strong style="color:#ffffff;">Cadence:</strong> {escape(cadence)}</div>
       </div>
       <p style="margin:0 0 20px 0;text-align:center;">
         <a href="{escape(verify_url)}" style="display:inline-block;background-color:#ee0000;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;font-size:14px;">
@@ -171,7 +181,8 @@ async def send_verification_email(subscriber: dict, base_url: Optional[str] = No
     text = (
         "Confirm your Red Hat Product Lifecycle Dashboard alerts subscription.\n\n"
         f"Watching: {watched}\n"
-        f"Reminder thresholds: {thresholds} before expiry\n\n"
+        f"Reminder thresholds: {thresholds} before expiry\n"
+        f"Cadence: {cadence}\n\n"
         f"Confirm here: {verify_url}\n\n"
         "If you did not request this, ignore this email."
     )
@@ -190,12 +201,14 @@ async def send_manage_link_email(subscriber: dict, base_url: Optional[str] = Non
     unsub_url = f"{root}/alerts/unsubscribe?token={subscriber['manage_token']}"
     watched = _format_watched_summary(subscriber.get("items", []))
     thresholds = ", ".join(f"{d}d" for d in subscriber.get("thresholds", [120, 90, 60, 30]))
+    cadence = _format_frequency_label(subscriber.get("frequency"))
 
     body_html = f"""
-      <p style="margin:0 0 14px 0;">You're already subscribed to Red Hat Lifecycle Alerts. Use the link below to update your watched products or reminder thresholds.</p>
+      <p style="margin:0 0 14px 0;">You're already subscribed to Red Hat Lifecycle Alerts. Use the link below to update your watched products, cadence, or reminder thresholds.</p>
       <div style="background-color:#16191d;border:1px solid #343a40;border-radius:8px;padding:12px 16px;margin:0 0 20px 0;font-size:13px;">
         <div><strong style="color:#ffffff;">Currently watching:</strong> {escape(watched)}</div>
         <div style="margin-top:4px;"><strong style="color:#ffffff;">Thresholds:</strong> {escape(thresholds)}</div>
+        <div style="margin-top:4px;"><strong style="color:#ffffff;">Cadence:</strong> {escape(cadence)}</div>
       </div>
       <p style="margin:0 0 16px 0;text-align:center;">
         <a href="{escape(manage_url)}" style="display:inline-block;background-color:#ee0000;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;font-size:14px;">
@@ -211,7 +224,8 @@ async def send_manage_link_email(subscriber: dict, base_url: Optional[str] = Non
     text = (
         "You're already subscribed to Red Hat Lifecycle Alerts.\n\n"
         f"Currently watching: {watched}\n"
-        f"Thresholds: {thresholds}\n\n"
+        f"Thresholds: {thresholds}\n"
+        f"Cadence: {cadence}\n\n"
         f"Manage preferences: {manage_url}\n"
         f"Unsubscribe: {unsub_url}\n"
     )

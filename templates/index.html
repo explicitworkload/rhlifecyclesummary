@@ -738,6 +738,17 @@
                                     Receive a single concise digest email when your selected Red Hat versions cross a reminder threshold. Double opt-in verified, one-click unsubscribe anytime.
                                 </p>
                                 <form id="emailAlertForm" onsubmit="submitEmailSubscription(event)">
+                                    <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+                                        <span class="small text-secondary">Cadence:</span>
+                                        <div class="btn-group btn-group-sm" role="group" aria-label="Email delivery cadence">
+                                            <input type="radio" class="btn-check" name="emailFreq" id="emailFreqWeekly" value="weekly" checked>
+                                            <label class="btn btn-outline-secondary" for="emailFreqWeekly">Weekly (Mon)</label>
+                                            <input type="radio" class="btn-check" name="emailFreq" id="emailFreqDaily" value="daily">
+                                            <label class="btn btn-outline-secondary" for="emailFreqDaily">Daily</label>
+                                            <input type="radio" class="btn-check" name="emailFreq" id="emailFreqMonthly" value="monthly">
+                                            <label class="btn btn-outline-secondary" for="emailFreqMonthly">Monthly (1st)</label>
+                                        </div>
+                                    </div>
                                     <div class="input-group input-group-sm mb-2">
                                         <span class="input-group-text bg-dark border-secondary text-secondary"><i class="bi bi-envelope"></i></span>
                                         <input type="email" id="subEmailInput" class="form-control bg-dark text-light border-secondary" placeholder="you@company.com" required>
@@ -756,6 +767,17 @@
                                 Paste an incoming webhook URL from <strong>Slack</strong> (<code>hooks.slack.com</code>), <strong>Discord</strong> (<code>discord.com/api/webhooks</code>), or <strong>Microsoft Teams</strong> (Workflows / Office webhook). We'll send a test confirmation card immediately.
                             </p>
                             <form id="webhookAlertForm" onsubmit="submitWebhookSubscription(event)">
+                                <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+                                    <span class="small text-secondary">Cadence:</span>
+                                    <div class="btn-group btn-group-sm" role="group" aria-label="Webhook delivery cadence">
+                                        <input type="radio" class="btn-check" name="webhookFreq" id="whFreqWeekly" value="weekly" checked>
+                                        <label class="btn btn-outline-secondary" for="whFreqWeekly">Weekly (Mon)</label>
+                                        <input type="radio" class="btn-check" name="webhookFreq" id="whFreqDaily" value="daily">
+                                        <label class="btn btn-outline-secondary" for="whFreqDaily">Daily</label>
+                                        <input type="radio" class="btn-check" name="webhookFreq" id="whFreqMonthly" value="monthly">
+                                        <label class="btn btn-outline-secondary" for="whFreqMonthly">Monthly (1st)</label>
+                                    </div>
+                                </div>
                                 <div class="mb-2">
                                     <div class="input-group input-group-sm">
                                         <span class="input-group-text bg-dark border-secondary text-secondary" id="webhookDetectedBadge">
@@ -1894,13 +1916,15 @@
             feedback.className = 'alert d-none py-2 small mb-0 mt-2';
 
             try {
+                const frequency = document.querySelector('input[name="emailFreq"]:checked')?.value || 'weekly';
                 const resp = await fetch('/api/alerts/subscribe', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         email,
                         items: getSelectedSubItems(),
-                        thresholds: getSelectedSubThresholds()
+                        thresholds: getSelectedSubThresholds(),
+                        frequency
                     })
                 });
                 const data = await resp.json().catch(() => ({}));
@@ -1948,6 +1972,7 @@
             feedback.className = 'alert d-none py-2 small mb-0 mt-2';
 
             try {
+                const frequency = document.querySelector('input[name="webhookFreq"]:checked')?.value || 'weekly';
                 const resp = await fetch('/api/webhooks/subscribe', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -1955,7 +1980,8 @@
                         webhook_url: webhookUrl,
                         label: (labelInput.value || '').trim(),
                         items: getSelectedSubItems(),
-                        thresholds: getSelectedSubThresholds()
+                        thresholds: getSelectedSubThresholds(),
+                        frequency
                     })
                 });
                 const data = await resp.json().catch(() => ({}));

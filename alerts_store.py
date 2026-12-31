@@ -25,6 +25,15 @@ ALERTS_SQLITE_PATH = os.environ.get("ALERTS_SQLITE_PATH", "alerts.db").strip() o
 
 USE_TURSO = bool(TURSO_DATABASE_URL and TURSO_AUTH_TOKEN)
 
+VALID_FREQUENCIES = ("daily", "weekly", "monthly")
+DEFAULT_FREQUENCY = "weekly"
+
+
+def normalize_frequency(val: Optional[str]) -> str:
+    cleaned = (val or "").strip().lower()
+    return cleaned if cleaned in VALID_FREQUENCIES else DEFAULT_FREQUENCY
+
+
 SCHEMA_STATEMENTS = [
     """
     CREATE TABLE IF NOT EXISTS subscribers (
@@ -32,6 +41,7 @@ SCHEMA_STATEMENTS = [
         email TEXT UNIQUE NOT NULL,
         items_json TEXT NOT NULL,
         thresholds_json TEXT NOT NULL,
+        frequency TEXT NOT NULL DEFAULT 'weekly',
         verified INTEGER NOT NULL DEFAULT 0,
         verify_token TEXT,
         manage_token TEXT UNIQUE NOT NULL,
@@ -58,6 +68,7 @@ SCHEMA_STATEMENTS = [
         webhook_url TEXT UNIQUE NOT NULL,
         items_json TEXT NOT NULL,
         thresholds_json TEXT NOT NULL,
+        frequency TEXT NOT NULL DEFAULT 'weekly',
         manage_token TEXT UNIQUE NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -186,6 +197,29 @@ async def ensure_schema() -> None:
     if _schema_initialized:
         return
     await _run_statements([(sql.strip(), []) for sql in SCHEMA_STATEMENTS])
+
+    # Safe additive migration for databases created before the `frequency` column existed
+    pragma_results = await _run_statements(
+        [
+            ("PRAGMA table_info(subscribers)", []),
+            ("PRAGMA table_info(webhook_subscriptions)", []),
+        ]
+    )
+    migrations: list[tuple[str, list[Any]]] = []
+    sub_cols = {r.get("name") for r in pragma_results[0]}
+    if "frequency" not in sub_cols:
+        migrations.append(
+            ("ALTER TABLE subscribers ADD COLUMN frequency TEXT NOT NULL DEFAULT 'weekly'", [])
+        )
+    wh_cols = {r.get("name") for r in pragma_results[1]}
+    if "frequency" not in wh_cols:
+        migrations.append(
+            ("ALTER TABLE webhook_subscriptions ADD COLUMN frequency TEXT NOT NULL DEFAULT 'weekly'", [])
+        )
+    if migrations:
+        await _run_statements(migrations)
+        logger.info(f"Migrated alerts schema ({len(migrations)} column(s) added)")
+
     _schema_initialized = True
     backend = "Turso" if USE_TURSO else f"SQLite ({ALERTS_SQLITE_PATH})"
     logger.info(f"Alerts store initialized using {backend}")
@@ -209,6 +243,7 @@ def _row_to_subscriber(row: dict) -> dict:
         "email": row["email"],
         "items": items,
         "thresholds": thresholds,
+        "frequency": normalize_frequency(row.get("frequency")),
         "verified": bool(row.get("verified")),
         "verify_token": row.get("verify_token"),
         "manage_token": row["manage_token"],
@@ -218,21 +253,23 @@ def _row_to_subscriber(row: dict) -> dict:
 
 
 async def upsert_subscription(
-    email: str, items: list[dict], thresholds: list[int]
+    email: str,
+    items: list[dict],
+    thresholds: list[int],
+    frequency: str = DEFAULT_FREQUENCY,
 ) -> tuple[dict, bool]:
     """Create or update a subscription for `email`.
 
     Returns `(subscriber_dict, needs_verification)`. If the email is already
-    verified, we preserve verified=1 and send a fresh verification/confirmation
-    link so unauthenticated callers cannot silently hijack someone else's
-    already-verified filters — instead we store pending verification by
-    creating a new verify_token if unverified, or returning already_verified=True
-    with a manage link email.
+    verified, we preserve verified=1 and return `needs_verification=False` so
+    unauthenticated callers cannot silently overwrite preferences.
     """
     await ensure_schema()
     norm_email = email.strip().lower()
     items_json = json.dumps(items, separators=(",", ":"))
-    thresholds_json = json.dumps(sorted(set(int(t) for t in thresholds), reverse=True))
+    clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
+    thresholds_json = json.dumps(clean_thresholds)
+    clean_freq = normalize_frequency(frequency)
     now = _now_iso()
 
     existing_rows = (
@@ -242,8 +279,6 @@ async def upsert_subscription(
     if existing_rows:
         existing = _row_to_subscriber(existing_rows[0])
         if existing["verified"]:
-            # Do not overwrite a verified subscriber's preferences from an
-            # unauthenticated subscribe form; email them their manage link instead.
             return existing, False
 
         verify_token = secrets.token_urlsafe(24)
@@ -252,15 +287,16 @@ async def upsert_subscription(
                 (
                     """
                     UPDATE subscribers
-                    SET items_json = ?, thresholds_json = ?, verify_token = ?, updated_at = ?
+                    SET items_json = ?, thresholds_json = ?, frequency = ?, verify_token = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    [items_json, thresholds_json, verify_token, now, existing["id"]],
+                    [items_json, thresholds_json, clean_freq, verify_token, now, existing["id"]],
                 )
             ]
         )
         existing["items"] = items
-        existing["thresholds"] = sorted(set(int(t) for t in thresholds), reverse=True)
+        existing["thresholds"] = clean_thresholds
+        existing["frequency"] = clean_freq
         existing["verify_token"] = verify_token
         existing["updated_at"] = now
         return existing, True
@@ -273,15 +309,16 @@ async def upsert_subscription(
             (
                 """
                 INSERT INTO subscribers (
-                    id, email, items_json, thresholds_json,
+                    id, email, items_json, thresholds_json, frequency,
                     verified, verify_token, manage_token, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
                 """,
                 [
                     sub_id,
                     norm_email,
                     items_json,
                     thresholds_json,
+                    clean_freq,
                     verify_token,
                     manage_token,
                     now,
@@ -295,7 +332,8 @@ async def upsert_subscription(
             "id": sub_id,
             "email": norm_email,
             "items": items,
-            "thresholds": sorted(set(int(t) for t in thresholds), reverse=True),
+            "thresholds": clean_thresholds,
+            "frequency": clean_freq,
             "verified": False,
             "verify_token": verify_token,
             "manage_token": manage_token,
@@ -342,7 +380,10 @@ async def get_by_manage_token(token: str) -> Optional[dict]:
 
 
 async def update_by_manage_token(
-    token: str, items: list[dict], thresholds: list[int]
+    token: str,
+    items: list[dict],
+    thresholds: list[int],
+    frequency: Optional[str] = None,
 ) -> Optional[dict]:
     await ensure_schema()
     sub = await get_by_manage_token(token)
@@ -351,17 +392,19 @@ async def update_by_manage_token(
     items_json = json.dumps(items, separators=(",", ":"))
     clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
     thresholds_json = json.dumps(clean_thresholds)
+    clean_freq = normalize_frequency(frequency if frequency is not None else sub.get("frequency"))
     now = _now_iso()
     await _run_statements(
         [
             (
-                "UPDATE subscribers SET items_json = ?, thresholds_json = ?, updated_at = ? WHERE id = ?",
-                [items_json, thresholds_json, now, sub["id"]],
+                "UPDATE subscribers SET items_json = ?, thresholds_json = ?, frequency = ?, updated_at = ? WHERE id = ?",
+                [items_json, thresholds_json, clean_freq, now, sub["id"]],
             )
         ]
     )
     sub["items"] = items
     sub["thresholds"] = clean_thresholds
+    sub["frequency"] = clean_freq
     sub["updated_at"] = now
     return sub
 
@@ -443,6 +486,7 @@ def _row_to_webhook(row: dict) -> dict:
         "webhook_url": row["webhook_url"],
         "items": items,
         "thresholds": thresholds,
+        "frequency": normalize_frequency(row.get("frequency")),
         "manage_token": row["manage_token"],
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
@@ -455,6 +499,7 @@ async def upsert_webhook_subscription(
     items: list[dict],
     thresholds: list[int],
     label: str = "",
+    frequency: str = DEFAULT_FREQUENCY,
 ) -> tuple[dict, bool]:
     """Create or update a webhook subscription. Returns `(webhook_dict, created)`."""
     await ensure_schema()
@@ -463,6 +508,7 @@ async def upsert_webhook_subscription(
     items_json = json.dumps(items, separators=(",", ":"))
     clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
     thresholds_json = json.dumps(clean_thresholds)
+    clean_freq = normalize_frequency(frequency)
     now = _now_iso()
 
     existing_rows = (
@@ -477,10 +523,10 @@ async def upsert_webhook_subscription(
                 (
                     """
                     UPDATE webhook_subscriptions
-                    SET channel_type = ?, label = ?, items_json = ?, thresholds_json = ?, updated_at = ?
+                    SET channel_type = ?, label = ?, items_json = ?, thresholds_json = ?, frequency = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    [channel_type, clean_label or existing["label"], items_json, thresholds_json, now, existing["id"]],
+                    [channel_type, clean_label or existing["label"], items_json, thresholds_json, clean_freq, now, existing["id"]],
                 )
             ]
         )
@@ -488,6 +534,7 @@ async def upsert_webhook_subscription(
         existing["label"] = clean_label or existing["label"]
         existing["items"] = items
         existing["thresholds"] = clean_thresholds
+        existing["frequency"] = clean_freq
         existing["updated_at"] = now
         return existing, False
 
@@ -499,8 +546,8 @@ async def upsert_webhook_subscription(
                 """
                 INSERT INTO webhook_subscriptions (
                     id, channel_type, label, webhook_url, items_json,
-                    thresholds_json, manage_token, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    thresholds_json, frequency, manage_token, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     sub_id,
@@ -509,6 +556,7 @@ async def upsert_webhook_subscription(
                     clean_url,
                     items_json,
                     thresholds_json,
+                    clean_freq,
                     manage_token,
                     now,
                     now,
@@ -524,6 +572,7 @@ async def upsert_webhook_subscription(
             "webhook_url": clean_url,
             "items": items,
             "thresholds": clean_thresholds,
+            "frequency": clean_freq,
             "manage_token": manage_token,
             "created_at": now,
             "updated_at": now,
@@ -545,7 +594,10 @@ async def get_webhook_by_manage_token(token: str) -> Optional[dict]:
 
 
 async def update_webhook_by_manage_token(
-    token: str, items: list[dict], thresholds: list[int]
+    token: str,
+    items: list[dict],
+    thresholds: list[int],
+    frequency: Optional[str] = None,
 ) -> Optional[dict]:
     await ensure_schema()
     sub = await get_webhook_by_manage_token(token)
@@ -554,17 +606,19 @@ async def update_webhook_by_manage_token(
     items_json = json.dumps(items, separators=(",", ":"))
     clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
     thresholds_json = json.dumps(clean_thresholds)
+    clean_freq = normalize_frequency(frequency if frequency is not None else sub.get("frequency"))
     now = _now_iso()
     await _run_statements(
         [
             (
-                "UPDATE webhook_subscriptions SET items_json = ?, thresholds_json = ?, updated_at = ? WHERE id = ?",
-                [items_json, thresholds_json, now, sub["id"]],
+                "UPDATE webhook_subscriptions SET items_json = ?, thresholds_json = ?, frequency = ?, updated_at = ? WHERE id = ?",
+                [items_json, thresholds_json, clean_freq, now, sub["id"]],
             )
         ]
     )
     sub["items"] = items
     sub["thresholds"] = clean_thresholds
+    sub["frequency"] = clean_freq
     sub["updated_at"] = now
     return sub
 

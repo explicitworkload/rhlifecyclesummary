@@ -111,11 +111,20 @@ def _urgency_icon(days_remaining: int) -> str:
     return "🔵"
 
 
+def _format_frequency_label(freq: Optional[str]) -> str:
+    return {
+        "daily": "Daily (immediate)",
+        "weekly": "Weekly digest (Mondays)",
+        "monthly": "Monthly digest (1st of month)",
+    }.get((freq or "weekly").lower(), "Weekly digest (Mondays)")
+
+
 def _build_welcome_payload(
     channel_type: str, sub: dict, base_url: str
 ) -> dict:
     watched = _format_watched_summary(sub.get("items", []))
     thresholds = ", ".join(f"{d}d" for d in sub.get("thresholds", [120, 90, 60, 30]))
+    cadence = _format_frequency_label(sub.get("frequency"))
     manage_url = f"{base_url}/webhooks/manage?token={sub['manage_token']}"
     label = sub.get("label") or channel_type.title()
 
@@ -134,6 +143,7 @@ def _build_welcome_payload(
                         "text": (
                             f"*Watching:* {watched}\n"
                             f"*Reminders:* {thresholds} before expiry\n"
+                            f"*Cadence:* {cadence}\n"
                             f"You'll receive a concise summary here whenever a watched version crosses a threshold."
                         ),
                     },
@@ -162,7 +172,8 @@ def _build_welcome_payload(
                     "fields": [
                         {"name": "Watching", "value": watched[:1024], "inline": False},
                         {"name": "Reminder Lead Times", "value": f"{thresholds} before expiry", "inline": True},
-                        {"name": "Manage / Remove", "value": f"[Manage preferences]({manage_url})", "inline": True},
+                        {"name": "Cadence", "value": cadence, "inline": True},
+                        {"name": "Manage / Remove", "value": f"[Manage preferences]({manage_url})", "inline": False},
                     ],
                 }
             ],
@@ -197,6 +208,7 @@ def _build_welcome_payload(
                             "facts": [
                                 {"title": "Watching", "value": watched},
                                 {"title": "Reminders", "value": f"{thresholds} before expiry"},
+                                {"title": "Cadence", "value": cadence},
                             ],
                         },
                     ],
