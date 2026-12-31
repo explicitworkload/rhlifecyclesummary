@@ -513,6 +513,7 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
         base_url = ctx.request_base_url(request)
         enriched = []
         for s in subs:
+            sc = counts.get(s["id"], {})
             enriched.append(
                 {
                     "id": s["id"],
@@ -522,7 +523,8 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                     "thresholds": s["thresholds"],
                     "frequency": s["frequency"],
                     "verified": s["verified"],
-                    "sent_alerts_count": counts.get(s["id"], 0),
+                    "sent_emails_count": sc.get("emails", 0),
+                    "sent_alerts_count": sc.get("milestones", 0),
                     "manage_url": f"{base_url}/alerts/manage?token={s['manage_token']}",
                     "created_at": s["created_at"],
                     "updated_at": s["updated_at"],
@@ -715,12 +717,14 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                 "frequency",
                 "watched_items",
                 "thresholds_days",
-                "sent_alerts_count",
+                "emails_sent",
+                "milestones_recorded",
                 "created_at",
                 "updated_at",
             ]
         )
         for s in subs:
+            sc = counts.get(s["id"], {})
             writer.writerow(
                 [
                     _csv_safe(s["email"]),
@@ -728,7 +732,8 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                     _csv_safe(s["frequency"]),
                     _csv_safe(_format_items_text(s["items"])),
                     _csv_safe(",".join(str(t) for t in s["thresholds"])),
-                    counts.get(s["id"], 0),
+                    sc.get("emails", 0),
+                    sc.get("milestones", 0),
                     _csv_safe(s["created_at"]),
                     _csv_safe(s["updated_at"]),
                 ]
@@ -1058,7 +1063,8 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                     "items_summary": _format_items_text(w["items"]),
                     "thresholds": w["thresholds"],
                     "frequency": w["frequency"],
-                    "sent_alerts_count": counts.get(w["id"], 0),
+                    "sent_deliveries_count": counts.get(w["id"], {}).get("deliveries", 0),
+                    "sent_alerts_count": counts.get(w["id"], {}).get("milestones", 0),
                     "manage_url": f"{base_url}/webhooks/manage?token={w['manage_token']}",
                     "created_at": w["created_at"],
                     "updated_at": w["updated_at"],

@@ -373,7 +373,7 @@
                 </div>
                 <div class="col-sm-6 col-xl-3">
                     <div class="kpi-card p-3 h-100">
-                        <div class="text-secondary small text-uppercase fw-semibold">Lifecycle Alerts Sent</div>
+                        <div class="text-secondary small text-uppercase fw-semibold">Alert Digests Sent</div>
                         <div class="fs-2 fw-bold mt-1" id="kpiAlertsTotal">—</div>
                         <div class="small text-secondary mt-2" id="kpiAlertsRecent">—</div>
                     </div>
@@ -467,7 +467,7 @@
                                 <th>Cadence</th>
                                 <th>Watching</th>
                                 <th>Thresholds</th>
-                                <th>Sent</th>
+                                <th>Emails Sent <i class="bi bi-info-circle text-secondary" data-bs-toggle="tooltip" title="Consolidated digest emails sent. Hover or tap a count to see recorded milestones."></i></th>
                                 <th>Created</th>
                                 <th class="text-end">Actions</th>
                             </tr>
@@ -705,7 +705,7 @@
                                 <th>Cadence</th>
                                 <th>Watching</th>
                                 <th>Thresholds</th>
-                                <th>Sent</th>
+                                <th>Deliveries <i class="bi bi-info-circle text-secondary" data-bs-toggle="tooltip" title="Consolidated webhook digests delivered. Hover or tap a count to see recorded milestones."></i></th>
                                 <th class="text-end">Actions</th>
                             </tr>
                         </thead>
@@ -955,9 +955,10 @@
             document.getElementById('kpiWhBreakdown').textContent =
                 `Slack ${bt.slack || 0} · Teams ${bt.teams || 0} · Discord ${bt.discord || 0}`;
 
+            const totalMilestones = (a.email_milestones || 0) + (a.webhook_milestones || 0);
             document.getElementById('kpiAlertsTotal').textContent = a.email_total + a.webhook_total;
             document.getElementById('kpiAlertsRecent').textContent =
-                `Email: ${a.email_7d} (7d) / ${a.email_30d} (30d) · Webhooks: ${a.webhook_7d} (7d)`;
+                `Email: ${a.email_7d} (7d) / ${a.email_30d} (30d) · ${totalMilestones} milestone${totalMilestones === 1 ? '' : 's'} tracked`;
 
             document.getElementById('kpiAdminBatches').textContent = data.stats.admin_emails_sent_batches;
             document.getElementById('kpiServerUtc').textContent = sys.server_utc;
@@ -1064,7 +1065,21 @@
             return;
         }
 
-        tbody.innerHTML = filtered.map(s => `
+        function initTooltips(root) {
+            (root || document).querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
+                const existing = bootstrap.Tooltip.getInstance(el);
+                if (existing) existing.dispose();
+                new bootstrap.Tooltip(el, { trigger: 'hover focus click' });
+            });
+        }
+
+        tbody.innerHTML = filtered.map(s => {
+            const emailsSent = s.sent_emails_count ?? 0;
+            const milestones = s.sent_alerts_count ?? 0;
+            const tip = emailsSent > 0
+                ? `${emailsSent} digest email${emailsSent === 1 ? '' : 's'} sent (${milestones} milestone${milestones === 1 ? '' : 's'} recorded for deduplication)`
+                : 'No digest emails sent yet';
+            return `
             <tr>
                 <td class="fw-semibold">${esc(s.email)}</td>
                 <td>${s.verified
@@ -1073,7 +1088,7 @@
                 <td>${cadenceBadge(s.frequency)}</td>
                 <td style="max-width:260px;"><span class="text-light">${esc(s.items_summary)}</span></td>
                 <td class="mono-sm text-secondary">${esc((s.thresholds || []).join('d, '))}d</td>
-                <td><span class="badge text-bg-secondary">${s.sent_alerts_count}</span></td>
+                <td><span class="badge ${emailsSent > 0 ? 'text-bg-primary' : 'text-bg-secondary'}" style="cursor:help;" tabindex="0" data-bs-toggle="tooltip" title="${esc(tip)}">${emailsSent}</span></td>
                 <td class="mono-sm text-secondary">${esc(shortDate(s.created_at).slice(0, 10))}</td>
                 <td class="text-end text-nowrap">
                     <button class="btn btn-outline-light btn-sm py-0 px-2" title="Edit subscriber" data-action="edit-sub" data-id="${esc(s.id)}"><i class="bi bi-pencil"></i></button>
@@ -1084,8 +1099,9 @@
                     <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Reset sent-alert history" data-action="clear-sub-hist" data-id="${esc(s.id)}"><i class="bi bi-eraser"></i></button>
                     <button class="btn btn-outline-danger btn-sm py-0 px-2" title="Delete subscriber" data-action="del-sub" data-id="${esc(s.id)}"><i class="bi bi-trash"></i></button>
                 </td>
-            </tr>
-        `).join('');
+            </tr>`;
+        }).join('');
+        initTooltips(tbody.closest('table'));
     }
 
     ['subSearch', 'subStatusFilter', 'subFreqFilter'].forEach(id => {
@@ -1631,7 +1647,13 @@
                 tbody.innerHTML = `<tr><td colspan="7" class="text-center text-secondary py-4">No webhooks registered yet.</td></tr>`;
                 return;
             }
-            tbody.innerHTML = state.webhooks.map(w => `
+            tbody.innerHTML = state.webhooks.map(w => {
+                const deliveries = w.sent_deliveries_count ?? 0;
+                const milestones = w.sent_alerts_count ?? 0;
+                const tip = deliveries > 0
+                    ? `${deliveries} webhook digest${deliveries === 1 ? '' : 's'} delivered (${milestones} milestone${milestones === 1 ? '' : 's'} recorded for deduplication)`
+                    : 'No webhook digests delivered yet';
+                return `
                 <tr>
                     <td><span class="badge text-bg-info text-uppercase">${esc(w.channel_type)}</span></td>
                     <td>
@@ -1641,7 +1663,7 @@
                     <td>${cadenceBadge(w.frequency)}</td>
                     <td style="max-width:240px;">${esc(w.items_summary)}</td>
                     <td class="mono-sm text-secondary">${esc((w.thresholds || []).join('d, '))}d</td>
-                    <td><span class="badge text-bg-secondary">${w.sent_alerts_count}</span></td>
+                    <td><span class="badge ${deliveries > 0 ? 'text-bg-primary' : 'text-bg-secondary'}" style="cursor:help;" tabindex="0" data-bs-toggle="tooltip" title="${esc(tip)}">${deliveries}</span></td>
                     <td class="text-end text-nowrap">
                         <button class="btn btn-outline-light btn-sm py-0 px-2" title="Edit webhook" data-wh-action="edit" data-id="${esc(w.id)}"><i class="bi bi-pencil"></i></button>
                         <button class="btn btn-outline-warning btn-sm py-0 px-2" title="Send test message" data-wh-action="test" data-id="${esc(w.id)}"><i class="bi bi-send"></i></button>
@@ -1649,8 +1671,13 @@
                         <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Clear sent history" data-wh-action="clear" data-id="${esc(w.id)}"><i class="bi bi-eraser"></i></button>
                         <button class="btn btn-outline-danger btn-sm py-0 px-2" title="Delete webhook" data-wh-action="del" data-id="${esc(w.id)}"><i class="bi bi-trash"></i></button>
                     </td>
-                </tr>
-            `).join('');
+                </tr>`;
+            }).join('');
+            tbody.closest('table').querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
+                const existing = bootstrap.Tooltip.getInstance(el);
+                if (existing) existing.dispose();
+                new bootstrap.Tooltip(el, { trigger: 'hover focus click' });
+            });
         } catch (err) {
             toast(`Failed loading webhooks: ${err.message}`, 'danger');
         }

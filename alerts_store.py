@@ -730,24 +730,58 @@ async def get_subscriber_by_id(sub_id: str) -> Optional[dict]:
     return _row_to_subscriber(rows[0]) if rows else None
 
 
-async def count_sent_alerts_by_subscriber() -> dict[str, int]:
+async def count_sent_alerts_by_subscriber() -> dict[str, dict[str, int]]:
     await ensure_schema()
     rows = (
         await _run_statements(
-            [("SELECT subscriber_id, COUNT(*) AS cnt FROM sent_alerts GROUP BY subscriber_id", [])]
+            [
+                (
+                    """
+                    SELECT subscriber_id,
+                           COUNT(DISTINCT sent_at) AS emails,
+                           COUNT(*) AS milestones
+                    FROM sent_alerts
+                    GROUP BY subscriber_id
+                    """,
+                    [],
+                )
+            ]
         )
     )[0]
-    return {r["subscriber_id"]: int(r["cnt"] or 0) for r in rows}
+    return {
+        r["subscriber_id"]: {
+            "emails": int(r.get("emails") or 0),
+            "milestones": int(r.get("milestones") or 0),
+        }
+        for r in rows
+    }
 
 
-async def count_sent_alerts_by_webhook() -> dict[str, int]:
+async def count_sent_alerts_by_webhook() -> dict[str, dict[str, int]]:
     await ensure_schema()
     rows = (
         await _run_statements(
-            [("SELECT webhook_id, COUNT(*) AS cnt FROM sent_webhook_alerts GROUP BY webhook_id", [])]
+            [
+                (
+                    """
+                    SELECT webhook_id,
+                           COUNT(DISTINCT sent_at) AS deliveries,
+                           COUNT(*) AS milestones
+                    FROM sent_webhook_alerts
+                    GROUP BY webhook_id
+                    """,
+                    [],
+                )
+            ]
         )
     )[0]
-    return {r["webhook_id"]: int(r["cnt"] or 0) for r in rows}
+    return {
+        r["webhook_id"]: {
+            "deliveries": int(r.get("deliveries") or 0),
+            "milestones": int(r.get("milestones") or 0),
+        }
+        for r in rows
+    }
 
 
 async def admin_create_subscriber(
@@ -1232,11 +1266,11 @@ async def get_admin_stats() -> dict:
         [
             ("SELECT verified, frequency, COUNT(*) AS cnt FROM subscribers GROUP BY verified, frequency", []),
             ("SELECT channel_type, frequency, COUNT(*) AS cnt FROM webhook_subscriptions GROUP BY channel_type, frequency", []),
-            ("SELECT COUNT(*) AS cnt FROM sent_alerts", []),
-            ("SELECT COUNT(*) AS cnt FROM sent_alerts WHERE sent_at >= ?", [since_7d]),
-            ("SELECT COUNT(*) AS cnt FROM sent_alerts WHERE sent_at >= ?", [since_30d]),
-            ("SELECT COUNT(*) AS cnt FROM sent_webhook_alerts", []),
-            ("SELECT COUNT(*) AS cnt FROM sent_webhook_alerts WHERE sent_at >= ?", [since_7d]),
+            ("SELECT COUNT(DISTINCT subscriber_id || '|' || sent_at) AS digests, COUNT(*) AS milestones FROM sent_alerts", []),
+            ("SELECT COUNT(DISTINCT subscriber_id || '|' || sent_at) AS digests FROM sent_alerts WHERE sent_at >= ?", [since_7d]),
+            ("SELECT COUNT(DISTINCT subscriber_id || '|' || sent_at) AS digests FROM sent_alerts WHERE sent_at >= ?", [since_30d]),
+            ("SELECT COUNT(DISTINCT webhook_id || '|' || sent_at) AS digests, COUNT(*) AS milestones FROM sent_webhook_alerts", []),
+            ("SELECT COUNT(DISTINCT webhook_id || '|' || sent_at) AS digests FROM sent_webhook_alerts WHERE sent_at >= ?", [since_7d]),
             ("SELECT COUNT(*) AS cnt FROM admin_email_log", []),
         ]
     )
@@ -1276,11 +1310,13 @@ async def get_admin_stats() -> dict:
             "by_type": webhook_by_type,
         },
         "sent_alerts": {
-            "email_total": int(results[2][0]["cnt"] or 0) if results[2] else 0,
-            "email_7d": int(results[3][0]["cnt"] or 0) if results[3] else 0,
-            "email_30d": int(results[4][0]["cnt"] or 0) if results[4] else 0,
-            "webhook_total": int(results[5][0]["cnt"] or 0) if results[5] else 0,
-            "webhook_7d": int(results[6][0]["cnt"] or 0) if results[6] else 0,
+            "email_total": int(results[2][0]["digests"] or 0) if results[2] else 0,
+            "email_milestones": int(results[2][0]["milestones"] or 0) if results[2] else 0,
+            "email_7d": int(results[3][0]["digests"] or 0) if results[3] else 0,
+            "email_30d": int(results[4][0]["digests"] or 0) if results[4] else 0,
+            "webhook_total": int(results[5][0]["digests"] or 0) if results[5] else 0,
+            "webhook_milestones": int(results[5][0]["milestones"] or 0) if results[5] else 0,
+            "webhook_7d": int(results[6][0]["digests"] or 0) if results[6] else 0,
         },
         "admin_emails_sent_batches": int(results[7][0]["cnt"] or 0) if results[7] else 0,
     }
