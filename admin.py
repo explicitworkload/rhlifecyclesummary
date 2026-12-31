@@ -324,9 +324,9 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
     async def admin_page(request: Request, error: Optional[str] = None):
         session = _get_session(request) if admin_is_configured() else None
         return ctx.templates.TemplateResponse(
-            "admin.html",
-            {
-                "request": request,
+            request=request,
+            name="admin.html",
+            context={
                 "admin_configured": admin_is_configured(),
                 "password_enabled": admin_password_enabled(),
                 "magic_link_enabled": admin_magic_link_enabled(),
