@@ -1,5 +1,6 @@
 import asyncio
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from difflib import get_close_matches
 import hmac
@@ -23,6 +24,7 @@ import traceback
 from starlette.middleware.base import BaseHTTPMiddleware
 from azure_token_refresh import AZURE_CONFIGURED, DEPLOYMENT as AZURE_DEPLOYMENT, get_token as azure_get_token, get_chat_url as azure_get_chat_url, start_background_refresh as azure_start_refresh
 import alerts_store
+from admin import AdminContext, create_admin_router
 from email_sender import (
     APP_BASE_URL,
     EMAIL_CONFIGURED,
@@ -38,8 +40,18 @@ from webhook_sender import (
     validate_and_detect_webhook,
 )
 
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    try:
+        await alerts_store.ensure_schema()
+    except Exception as e:
+        logger.warning(f"[startup] alerts_store.ensure_schema() deferred: {type(e).__name__}: {e}")
+    yield
+
+
 # 1. Initialize App & Logger
-app = FastAPI(title="Red Hat Product Life Cycle Dashboard")
+app = FastAPI(title="Red Hat Product Life Cycle Dashboard", lifespan=_app_lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
@@ -2429,29 +2441,11 @@ async def update_managed_webhook(req: ManageUpdateRequest):
     }
 
 
-@app.post("/api/alerts/dispatch")
-async def dispatch_due_alerts(request: Request, force: bool = False):
-    """Evaluate all verified email subscribers AND registered webhooks against live Red Hat lifecycle dates.
-
-    Runs daily via Cron-Job.org or GitHub Actions with `Authorization: Bearer <ALERT_DISPATCH_SECRET>`
-    (or `X-Dispatch-Secret`). Respects each subscriber/webhook's `frequency`:
-    - `daily`: checked every day
-    - `weekly`: dispatched on Mondays (batches all milestones crossed over the week)
-    - `monthly`: dispatched on the 1st of each month
-    Pass `?force=true` to bypass cadence checks during manual testing.
-    """
-    if not ALERT_DISPATCH_SECRET:
-        return JSONResponse(status_code=503, content={"error": "ALERT_DISPATCH_SECRET is not configured."})
-
-    auth_header = request.headers.get("Authorization", "")
-    provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.headers.get("X-Dispatch-Secret", "").strip()
-    if not provided or not hmac.compare_digest(provided, ALERT_DISPATCH_SECRET):
-        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
-
+async def _execute_dispatch(base_url: str, force: bool = False) -> dict:
+    """Shared dispatch pipeline used by POST /api/alerts/dispatch and the Admin Console."""
     all_products = await _get_all_lifecycle_data(force=True)
     today_dt = datetime.now(timezone.utc).date()
     today_str = today_dt.strftime("%Y-%m-%d")
-    base_url = _request_base_url(request)
 
     evaluated_versions: list[dict] = []
     for prod in all_products:
@@ -2536,3 +2530,66 @@ async def dispatch_due_alerts(request: Request, force: bool = False):
         "webhook_alerts_recorded": webhook_alerts_recorded,
         "errors": errors,
     }
+
+
+@app.post("/api/alerts/dispatch")
+async def dispatch_due_alerts(request: Request, force: bool = False):
+    """Evaluate all verified email subscribers AND registered webhooks against live Red Hat lifecycle dates.
+
+    Runs daily via Cron-Job.org or GitHub Actions with `Authorization: Bearer <ALERT_DISPATCH_SECRET>`
+    (or `X-Dispatch-Secret`). Respects each subscriber/webhook's `frequency`:
+    - `daily`: checked every day
+    - `weekly`: dispatched on Mondays (batches all milestones crossed over the week)
+    - `monthly`: dispatched on the 1st of each month
+    Pass `?force=true` to bypass cadence checks during manual testing.
+    """
+    if not ALERT_DISPATCH_SECRET:
+        return JSONResponse(status_code=503, content={"error": "ALERT_DISPATCH_SECRET is not configured."})
+
+    auth_header = request.headers.get("Authorization", "")
+    provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.headers.get("X-Dispatch-Secret", "").strip()
+    if not provided or not hmac.compare_digest(provided, ALERT_DISPATCH_SECRET):
+        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+
+    return await _execute_dispatch(base_url=_request_base_url(request), force=force)
+
+
+def _get_cache_status() -> dict:
+    has_products = bool(_ALL_PRODUCTS_CACHE["products"])
+    age = (time.monotonic() - _ALL_PRODUCTS_CACHE["ts"]) if has_products and _ALL_PRODUCTS_CACHE["ts"] > 0 else None
+    return {
+        "cached_products": len(_ALL_PRODUCTS_CACHE["products"]),
+        "age_seconds": age,
+        "ttl_seconds": _ALL_PRODUCTS_CACHE_TTL,
+    }
+
+
+def _get_llm_status() -> dict:
+    configured_map = {"primary": PRIMARY_CONFIGURED, "azure": AZURE_CONFIGURED, "groq": bool(GROQ_API_KEY)}
+    models_map = {"primary": PRIMARY_MODEL, "azure": AZURE_DEPLOYMENT, "groq": GROQ_MODEL}
+    return {
+        "order": LLM_ORDER,
+        "configured": [f"{n}:{models_map[n]}" for n in LLM_ORDER if configured_map[n]],
+    }
+
+
+app.include_router(
+    create_admin_router(
+        AdminContext(
+            templates=templates,
+            products_config=PRODUCTS_CONFIG,
+            get_all_lifecycle_data=_get_all_lifecycle_data,
+            get_cache_status=_get_cache_status,
+            get_llm_status=_get_llm_status,
+            determine_version_status_and_expiry=_determine_version_status_and_expiry,
+            collect_due_alerts=_collect_due_alerts,
+            matches_watch_items=_matches_watch_items,
+            is_cadence_due_today=_is_cadence_due_today,
+            normalize_watch_items=_normalize_watch_items,
+            parse_thresholds=_parse_thresholds,
+            request_base_url=_request_base_url,
+            execute_dispatch=_execute_dispatch,
+            alert_dispatch_configured=bool(ALERT_DISPATCH_SECRET),
+        )
+    )
+)

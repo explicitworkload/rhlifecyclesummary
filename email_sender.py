@@ -12,6 +12,7 @@ import asyncio
 from html import escape
 import logging
 import os
+import re
 from typing import Optional
 
 import httpx
@@ -255,6 +256,9 @@ async def send_alert_digest_email(
     alerts: list[dict],
     today_str: str,
     base_url: Optional[str] = None,
+    *,
+    subject_prefix: str = "",
+    idempotency_suffix: Optional[str] = None,
 ) -> dict:
     """Send one consolidated digest email listing all newly-crossed lifecycle milestones."""
     root = (base_url or APP_BASE_URL).rstrip("/")
@@ -290,7 +294,7 @@ async def send_alert_digest_email(
         )
 
     count = len(alerts)
-    subject = (
+    base_subject = (
         f"Red Hat Lifecycle Alert: {alerts[0]['product']} {alerts[0]['version']} ({alerts[0]['days_remaining']}d remaining)"
         if count == 1 and alerts[0]["days_remaining"] > 0
         else (
@@ -299,6 +303,7 @@ async def send_alert_digest_email(
             else f"Red Hat Lifecycle Alert: {count} upcoming support expirations"
         )
     )
+    subject = f"{subject_prefix}{base_subject}" if subject_prefix else base_subject
 
     body_html = f"""
       <p style="margin:0 0 16px 0;">The following Red Hat product versions in your watchlist crossed a support reminder threshold on <strong>{escape(today_str)}</strong>:</p>
@@ -337,14 +342,187 @@ async def send_alert_digest_email(
         + f"\n\nDashboard: {root}\nManage preferences: {manage_url}\nUnsubscribe: {unsub_url}\n"
     )
 
+    idem = f"digest-{subscriber['id']}-{today_str}"
+    if idempotency_suffix:
+        idem = f"{idem}-{idempotency_suffix}"
+
     return await send_resend_email(
         to=subscriber["email"],
         subject=subject,
         html=html,
         text=text,
-        idempotency_key=f"digest-{subscriber['id']}-{today_str}",
+        idempotency_key=idem,
         headers={
             "List-Unsubscribe": f"<{unsub_url}>",
             "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
         },
+    )
+
+
+async def send_admin_magic_link_email(
+    to: str,
+    magic_url: str,
+    *,
+    expires_minutes: int = 15,
+    base_url: Optional[str] = None,
+    idempotency_key: str = "",
+) -> dict:
+    """Send a one-time admin sign-in magic link via Resend."""
+    root = (base_url or APP_BASE_URL).rstrip("/")
+    body_html = f"""
+      <p style="margin:0 0 14px 0;">A one-time sign-in link was requested for the <strong>Red Hat Product Lifecycle Dashboard</strong> admin console.</p>
+      <p style="margin:0 0 20px 0;text-align:center;">
+        <a href="{escape(magic_url)}" style="display:inline-block;background-color:#ee0000;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 26px;border-radius:8px;font-size:14px;">
+          Sign in to Admin Console
+        </a>
+      </p>
+      <p style="margin:0;font-size:12px;color:#adb5bd;">
+        This link expires in <strong>{expires_minutes} minutes</strong> and can only be used once. If you did not request this, you can safely ignore this email.
+      </p>
+    """
+    footer_html = f'Dashboard: <a href="{escape(root)}" style="color:#f87171;">{escape(root)}</a>'
+    html = _wrap_email_html("Admin Sign-In Link", body_html, footer_html)
+    text = (
+        "Admin Sign-In Link — Red Hat Product Lifecycle Dashboard\n\n"
+        f"Sign in here (expires in {expires_minutes} minutes, single use):\n{magic_url}\n\n"
+        "If you did not request this, ignore this email."
+    )
+    return await send_resend_email(
+        to=to,
+        subject="Your Admin Sign-In Link — Red Hat Lifecycle Dashboard",
+        html=html,
+        text=text,
+        idempotency_key=idempotency_key or f"admin-magic-{to}",
+    )
+
+
+_URL_RE = re.compile(r"(https?://[^\s<>()\"']+)")
+_BOLD_RE = re.compile(r"\*\*([^\*\n]+?)\*\*")
+
+
+def _format_inline_safe(line: str) -> str:
+    """HTML-escape a line, then apply safe **bold** and https:// auto-linking."""
+    escaped = escape(line)
+    escaped = _BOLD_RE.sub(r'<strong style="color:#ffffff;">\1</strong>', escaped)
+
+    def _linkify(m: re.Match) -> str:
+        url = m.group(1)
+        trailing = ""
+        while url and url[-1] in ".,;:!?)":
+            trailing = url[-1] + trailing
+            url = url[:-1]
+        return f'<a href="{url}" style="color:#f87171;text-decoration:underline;">{url}</a>{trailing}'
+
+    return _URL_RE.sub(_linkify, escaped)
+
+
+def render_custom_email_html(
+    subject: str,
+    body_text: str,
+    *,
+    cta_label: str = "",
+    cta_url: str = "",
+    manage_url: Optional[str] = None,
+    unsub_url: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> tuple[str, str]:
+    """Safely render a plain/light-markdown admin email into branded HTML + plain text."""
+    root = (base_url or APP_BASE_URL).rstrip("/")
+    clean_body = (body_text or "").replace("\r\n", "\n").strip()
+
+    blocks_html: list[str] = []
+    paragraphs = re.split(r"\n\s*\n", clean_body) if clean_body else []
+    for para in paragraphs:
+        lines = [ln.rstrip() for ln in para.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        if all(ln.lstrip().startswith(("- ", "* ")) for ln in lines):
+            items_html = "".join(
+                f'<li style="margin:4px 0;">{_format_inline_safe(ln.lstrip()[2:].strip())}</li>'
+                for ln in lines
+            )
+            blocks_html.append(f'<ul style="margin:0 0 14px 0;padding-left:20px;">{items_html}</ul>')
+        else:
+            joined = "<br>".join(_format_inline_safe(ln) for ln in lines)
+            blocks_html.append(f'<p style="margin:0 0 14px 0;">{joined}</p>')
+
+    clean_cta_label = (cta_label or "").strip()
+    clean_cta_url = (cta_url or "").strip()
+    if clean_cta_label and clean_cta_url.startswith(("http://", "https://")):
+        blocks_html.append(
+            f"""<p style="margin:20px 0 8px 0;text-align:center;">
+              <a href="{escape(clean_cta_url)}" style="display:inline-block;background-color:#ee0000;color:#ffffff;text-decoration:none;font-weight:600;padding:11px 22px;border-radius:8px;font-size:14px;">
+                {escape(clean_cta_label)}
+              </a>
+            </p>"""
+        )
+
+    footer_parts = [f'<a href="{escape(root)}" style="color:#f87171;">Open Dashboard</a>']
+    if manage_url:
+        footer_parts.append(f'<a href="{escape(manage_url)}" style="color:#adb5bd;">Manage preferences</a>')
+    if unsub_url:
+        footer_parts.append(f'<a href="{escape(unsub_url)}" style="color:#adb5bd;">Unsubscribe</a>')
+    footer_html = " &bull; ".join(footer_parts)
+
+    html = _wrap_email_html(subject, "\n".join(blocks_html), footer_html)
+
+    text_parts = [clean_body]
+    if clean_cta_label and clean_cta_url.startswith(("http://", "https://")):
+        text_parts.append(f"\n{clean_cta_label}: {clean_cta_url}")
+    text_parts.append(f"\n---\nDashboard: {root}")
+    if manage_url:
+        text_parts.append(f"Manage preferences: {manage_url}")
+    if unsub_url:
+        text_parts.append(f"Unsubscribe: {unsub_url}")
+    plain_text = "\n".join(text_parts) + "\n"
+    return html, plain_text
+
+
+async def send_admin_custom_email(
+    *,
+    to: str,
+    subject: str,
+    body_text: str,
+    cta_label: str = "",
+    cta_url: str = "",
+    subscriber: Optional[dict] = None,
+    base_url: Optional[str] = None,
+    idempotency_key: str,
+) -> dict:
+    """Send a custom admin email to a subscriber or ad-hoc email address."""
+    root = (base_url or APP_BASE_URL).rstrip("/")
+    manage_url = (
+        f"{root}/alerts/manage?token={subscriber['manage_token']}"
+        if subscriber and subscriber.get("manage_token")
+        else None
+    )
+    unsub_url = (
+        f"{root}/alerts/unsubscribe?token={subscriber['manage_token']}"
+        if subscriber and subscriber.get("manage_token")
+        else None
+    )
+    html, text = render_custom_email_html(
+        subject,
+        body_text,
+        cta_label=cta_label,
+        cta_url=cta_url,
+        manage_url=manage_url,
+        unsub_url=unsub_url,
+        base_url=root,
+    )
+    headers = (
+        {
+            "List-Unsubscribe": f"<{unsub_url}>",
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+        if unsub_url
+        else None
+    )
+    return await send_resend_email(
+        to=to,
+        subject=subject,
+        html=html,
+        text=text,
+        idempotency_key=idempotency_key,
+        headers=headers,
     )

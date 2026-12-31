@@ -6,7 +6,7 @@ zero extra Python dependencies beyond httpx. Falls back to local SQLite
 (ALERTS_SQLITE_PATH, default ./alerts.db) for local dev and self-hosted volumes.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -85,9 +85,32 @@ SCHEMA_STATEMENTS = [
         PRIMARY KEY (webhook_id, product, version, threshold_days, target_date)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_magic_tokens (
+        token_hash TEXT PRIMARY KEY,
+        email TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_email_log (
+        id TEXT PRIMARY KEY,
+        recipients_json TEXT NOT NULL,
+        recipient_count INTEGER NOT NULL,
+        sent_count INTEGER NOT NULL,
+        failed_count INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        body_preview TEXT NOT NULL,
+        target_mode TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_subscribers_verify_token ON subscribers (verify_token)",
     "CREATE INDEX IF NOT EXISTS idx_subscribers_manage_token ON subscribers (manage_token)",
     "CREATE INDEX IF NOT EXISTS idx_webhooks_manage_token ON webhook_subscriptions (manage_token)",
+    "CREATE INDEX IF NOT EXISTS idx_admin_magic_expires ON admin_magic_tokens (expires_at)",
 ]
 
 _schema_initialized = False
@@ -682,4 +705,584 @@ async def record_sent_webhook_alerts(
         for product, version, threshold_days, target_date in alerts
     ]
     await _run_statements(stmts)
+
+
+# ---------------------------------------------------------------------------
+# Admin helpers (subscribers, webhooks, alert history, magic links, audit log)
+# ---------------------------------------------------------------------------
+
+
+async def list_all_subscribers() -> list[dict]:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [("SELECT * FROM subscribers ORDER BY created_at DESC", [])]
+        )
+    )[0]
+    return [_row_to_subscriber(r) for r in rows]
+
+
+async def get_subscriber_by_id(sub_id: str) -> Optional[dict]:
+    await ensure_schema()
+    rows = (
+        await _run_statements([("SELECT * FROM subscribers WHERE id = ?", [sub_id])])
+    )[0]
+    return _row_to_subscriber(rows[0]) if rows else None
+
+
+async def count_sent_alerts_by_subscriber() -> dict[str, int]:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [("SELECT subscriber_id, COUNT(*) AS cnt FROM sent_alerts GROUP BY subscriber_id", [])]
+        )
+    )[0]
+    return {r["subscriber_id"]: int(r["cnt"] or 0) for r in rows}
+
+
+async def count_sent_alerts_by_webhook() -> dict[str, int]:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [("SELECT webhook_id, COUNT(*) AS cnt FROM sent_webhook_alerts GROUP BY webhook_id", [])]
+        )
+    )[0]
+    return {r["webhook_id"]: int(r["cnt"] or 0) for r in rows}
+
+
+async def admin_create_subscriber(
+    email: str,
+    items: list[dict],
+    thresholds: list[int],
+    frequency: str = DEFAULT_FREQUENCY,
+    verified: bool = True,
+) -> tuple[dict, bool]:
+    """Create or update a subscriber from the admin panel (can pre-verify directly)."""
+    await ensure_schema()
+    clean_email = email.strip().lower()
+    items_json = json.dumps(items, separators=(",", ":"))
+    clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
+    thresholds_json = json.dumps(clean_thresholds)
+    clean_freq = normalize_frequency(frequency)
+    verified_int = 1 if verified else 0
+    now = _now_iso()
+
+    existing_rows = (
+        await _run_statements([("SELECT * FROM subscribers WHERE email = ?", [clean_email])])
+    )[0]
+    if existing_rows:
+        existing = _row_to_subscriber(existing_rows[0])
+        verify_token = None if verified else (existing.get("verify_token") or secrets.token_urlsafe(24))
+        await _run_statements(
+            [
+                (
+                    """
+                    UPDATE subscribers
+                    SET items_json = ?, thresholds_json = ?, frequency = ?, verified = ?, verify_token = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    [items_json, thresholds_json, clean_freq, verified_int, verify_token, now, existing["id"]],
+                )
+            ]
+        )
+        existing["items"] = items
+        existing["thresholds"] = clean_thresholds
+        existing["frequency"] = clean_freq
+        existing["verified"] = bool(verified)
+        existing["verify_token"] = verify_token
+        existing["updated_at"] = now
+        return existing, False
+
+    sub_id = str(uuid.uuid4())
+    verify_token = None if verified else secrets.token_urlsafe(24)
+    manage_token = secrets.token_urlsafe(24)
+    await _run_statements(
+        [
+            (
+                """
+                INSERT INTO subscribers (
+                    id, email, items_json, thresholds_json, frequency, verified,
+                    verify_token, manage_token, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    sub_id,
+                    clean_email,
+                    items_json,
+                    thresholds_json,
+                    clean_freq,
+                    verified_int,
+                    verify_token,
+                    manage_token,
+                    now,
+                    now,
+                ],
+            )
+        ]
+    )
+    return (
+        {
+            "id": sub_id,
+            "email": clean_email,
+            "items": items,
+            "thresholds": clean_thresholds,
+            "frequency": clean_freq,
+            "verified": bool(verified),
+            "verify_token": verify_token,
+            "manage_token": manage_token,
+            "created_at": now,
+            "updated_at": now,
+        },
+        True,
+    )
+
+
+async def admin_update_subscriber(
+    sub_id: str,
+    *,
+    items: Optional[list[dict]] = None,
+    thresholds: Optional[list[int]] = None,
+    frequency: Optional[str] = None,
+    verified: Optional[bool] = None,
+) -> Optional[dict]:
+    await ensure_schema()
+    sub = await get_subscriber_by_id(sub_id)
+    if not sub:
+        return None
+    new_items = sub["items"] if items is None else items
+    new_thresholds = (
+        sub["thresholds"]
+        if thresholds is None
+        else sorted(set(int(t) for t in thresholds), reverse=True)
+    )
+    new_freq = normalize_frequency(sub["frequency"] if frequency is None else frequency)
+    new_verified = sub["verified"] if verified is None else bool(verified)
+    verify_token = None if new_verified else (sub.get("verify_token") or secrets.token_urlsafe(24))
+    now = _now_iso()
+    await _run_statements(
+        [
+            (
+                """
+                UPDATE subscribers
+                SET items_json = ?, thresholds_json = ?, frequency = ?, verified = ?, verify_token = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                [
+                    json.dumps(new_items, separators=(",", ":")),
+                    json.dumps(new_thresholds),
+                    new_freq,
+                    1 if new_verified else 0,
+                    verify_token,
+                    now,
+                    sub_id,
+                ],
+            )
+        ]
+    )
+    sub["items"] = new_items
+    sub["thresholds"] = new_thresholds
+    sub["frequency"] = new_freq
+    sub["verified"] = new_verified
+    sub["verify_token"] = verify_token
+    sub["updated_at"] = now
+    return sub
+
+
+async def admin_delete_subscriber(sub_id: str) -> bool:
+    await ensure_schema()
+    sub = await get_subscriber_by_id(sub_id)
+    if not sub:
+        return False
+    await _run_statements(
+        [
+            ("DELETE FROM sent_alerts WHERE subscriber_id = ?", [sub_id]),
+            ("DELETE FROM subscribers WHERE id = ?", [sub_id]),
+        ]
+    )
+    return True
+
+
+async def clear_sent_alerts_for_subscriber(sub_id: str) -> int:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [("SELECT COUNT(*) AS cnt FROM sent_alerts WHERE subscriber_id = ?", [sub_id])]
+        )
+    )[0]
+    count = int(rows[0]["cnt"] or 0) if rows else 0
+    await _run_statements([("DELETE FROM sent_alerts WHERE subscriber_id = ?", [sub_id])])
+    return count
+
+
+async def get_webhook_by_id(wh_id: str) -> Optional[dict]:
+    await ensure_schema()
+    rows = (
+        await _run_statements([("SELECT * FROM webhook_subscriptions WHERE id = ?", [wh_id])])
+    )[0]
+    return _row_to_webhook(rows[0]) if rows else None
+
+
+async def admin_update_webhook(
+    wh_id: str,
+    *,
+    label: Optional[str] = None,
+    items: Optional[list[dict]] = None,
+    thresholds: Optional[list[int]] = None,
+    frequency: Optional[str] = None,
+) -> Optional[dict]:
+    await ensure_schema()
+    wh = await get_webhook_by_id(wh_id)
+    if not wh:
+        return None
+    new_label = wh["label"] if label is None else (label or "").strip()[:80]
+    new_items = wh["items"] if items is None else items
+    new_thresholds = (
+        wh["thresholds"]
+        if thresholds is None
+        else sorted(set(int(t) for t in thresholds), reverse=True)
+    )
+    new_freq = normalize_frequency(wh["frequency"] if frequency is None else frequency)
+    now = _now_iso()
+    await _run_statements(
+        [
+            (
+                """
+                UPDATE webhook_subscriptions
+                SET label = ?, items_json = ?, thresholds_json = ?, frequency = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                [
+                    new_label,
+                    json.dumps(new_items, separators=(",", ":")),
+                    json.dumps(new_thresholds),
+                    new_freq,
+                    now,
+                    wh_id,
+                ],
+            )
+        ]
+    )
+    wh["label"] = new_label
+    wh["items"] = new_items
+    wh["thresholds"] = new_thresholds
+    wh["frequency"] = new_freq
+    wh["updated_at"] = now
+    return wh
+
+
+async def admin_delete_webhook(wh_id: str) -> bool:
+    await ensure_schema()
+    wh = await get_webhook_by_id(wh_id)
+    if not wh:
+        return False
+    await _run_statements(
+        [
+            ("DELETE FROM sent_webhook_alerts WHERE webhook_id = ?", [wh_id]),
+            ("DELETE FROM webhook_subscriptions WHERE id = ?", [wh_id]),
+        ]
+    )
+    return True
+
+
+async def clear_sent_webhook_alerts(wh_id: str) -> int:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [("SELECT COUNT(*) AS cnt FROM sent_webhook_alerts WHERE webhook_id = ?", [wh_id])]
+        )
+    )[0]
+    count = int(rows[0]["cnt"] or 0) if rows else 0
+    await _run_statements([("DELETE FROM sent_webhook_alerts WHERE webhook_id = ?", [wh_id])])
+    return count
+
+
+async def list_recent_sent_alerts(limit: int = 200) -> list[dict]:
+    await ensure_schema()
+    safe_limit = max(1, min(int(limit), 500))
+    rows = (
+        await _run_statements(
+            [
+                (
+                    """
+                    SELECT sa.subscriber_id, COALESCE(s.email, '(deleted)') AS email,
+                           sa.product, sa.version, sa.threshold_days, sa.target_date, sa.sent_at
+                    FROM sent_alerts sa
+                    LEFT JOIN subscribers s ON s.id = sa.subscriber_id
+                    ORDER BY sa.sent_at DESC
+                    LIMIT ?
+                    """,
+                    [safe_limit],
+                )
+            ]
+        )
+    )[0]
+    return [
+        {
+            "subscriber_id": r["subscriber_id"],
+            "email": r["email"],
+            "product": r["product"],
+            "version": r["version"],
+            "threshold_days": int(r["threshold_days"]),
+            "target_date": r["target_date"],
+            "sent_at": r["sent_at"],
+        }
+        for r in rows
+    ]
+
+
+async def delete_sent_alert_row(
+    subscriber_id: str, product: str, version: str, threshold_days: int, target_date: str
+) -> None:
+    await ensure_schema()
+    await _run_statements(
+        [
+            (
+                """
+                DELETE FROM sent_alerts
+                WHERE subscriber_id = ? AND product = ? AND version = ? AND threshold_days = ? AND target_date = ?
+                """,
+                [subscriber_id, product, version, int(threshold_days), target_date],
+            )
+        ]
+    )
+
+
+async def list_recent_sent_webhook_alerts(limit: int = 200) -> list[dict]:
+    await ensure_schema()
+    safe_limit = max(1, min(int(limit), 500))
+    rows = (
+        await _run_statements(
+            [
+                (
+                    """
+                    SELECT swa.webhook_id, COALESCE(w.channel_type, 'unknown') AS channel_type,
+                           COALESCE(w.label, '') AS label,
+                           swa.product, swa.version, swa.threshold_days, swa.target_date, swa.sent_at
+                    FROM sent_webhook_alerts swa
+                    LEFT JOIN webhook_subscriptions w ON w.id = swa.webhook_id
+                    ORDER BY swa.sent_at DESC
+                    LIMIT ?
+                    """,
+                    [safe_limit],
+                )
+            ]
+        )
+    )[0]
+    return [
+        {
+            "webhook_id": r["webhook_id"],
+            "channel_type": r["channel_type"],
+            "label": r["label"],
+            "product": r["product"],
+            "version": r["version"],
+            "threshold_days": int(r["threshold_days"]),
+            "target_date": r["target_date"],
+            "sent_at": r["sent_at"],
+        }
+        for r in rows
+    ]
+
+
+async def delete_sent_webhook_alert_row(
+    webhook_id: str, product: str, version: str, threshold_days: int, target_date: str
+) -> None:
+    await ensure_schema()
+    await _run_statements(
+        [
+            (
+                """
+                DELETE FROM sent_webhook_alerts
+                WHERE webhook_id = ? AND product = ? AND version = ? AND threshold_days = ? AND target_date = ?
+                """,
+                [webhook_id, product, version, int(threshold_days), target_date],
+            )
+        ]
+    )
+
+
+async def create_admin_magic_token(token_hash: str, email: str, expires_at: str) -> None:
+    await ensure_schema()
+    now = _now_iso()
+    await _run_statements(
+        [
+            ("DELETE FROM admin_magic_tokens WHERE expires_at < ? OR used = 1", [now]),
+            (
+                """
+                INSERT INTO admin_magic_tokens (token_hash, email, expires_at, used, created_at)
+                VALUES (?, ?, ?, 0, ?)
+                """,
+                [token_hash, email.strip().lower(), expires_at, now],
+            ),
+        ]
+    )
+
+
+async def consume_admin_magic_token(token_hash: str) -> Optional[dict]:
+    await ensure_schema()
+    now = _now_iso()
+    rows = (
+        await _run_statements(
+            [
+                (
+                    "SELECT * FROM admin_magic_tokens WHERE token_hash = ? AND used = 0 AND expires_at >= ?",
+                    [token_hash, now],
+                )
+            ]
+        )
+    )[0]
+    if not rows:
+        return None
+    row = rows[0]
+    await _run_statements(
+        [("UPDATE admin_magic_tokens SET used = 1 WHERE token_hash = ?", [token_hash])]
+    )
+    return {
+        "email": row["email"],
+        "expires_at": row["expires_at"],
+        "created_at": row["created_at"],
+    }
+
+
+async def record_admin_email_log(
+    *,
+    recipients: list[str],
+    sent_count: int,
+    failed_count: int,
+    subject: str,
+    body_preview: str,
+    target_mode: str,
+) -> dict:
+    await ensure_schema()
+    log_id = str(uuid.uuid4())
+    now = _now_iso()
+    preview = (body_preview or "").strip()[:400]
+    await _run_statements(
+        [
+            (
+                """
+                INSERT INTO admin_email_log (
+                    id, recipients_json, recipient_count, sent_count, failed_count,
+                    subject, body_preview, target_mode, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    log_id,
+                    json.dumps(recipients[:500], separators=(",", ":")),
+                    len(recipients),
+                    int(sent_count),
+                    int(failed_count),
+                    subject[:200],
+                    preview,
+                    target_mode[:40],
+                    now,
+                ],
+            )
+        ]
+    )
+    return {
+        "id": log_id,
+        "recipients": recipients[:500],
+        "recipient_count": len(recipients),
+        "sent_count": int(sent_count),
+        "failed_count": int(failed_count),
+        "subject": subject[:200],
+        "body_preview": preview,
+        "target_mode": target_mode[:40],
+        "created_at": now,
+    }
+
+
+async def list_admin_email_logs(limit: int = 100) -> list[dict]:
+    await ensure_schema()
+    safe_limit = max(1, min(int(limit), 300))
+    rows = (
+        await _run_statements(
+            [("SELECT * FROM admin_email_log ORDER BY created_at DESC LIMIT ?", [safe_limit])]
+        )
+    )[0]
+    out: list[dict] = []
+    for r in rows:
+        try:
+            recips = json.loads(r.get("recipients_json") or "[]")
+        except json.JSONDecodeError:
+            recips = []
+        out.append(
+            {
+                "id": r["id"],
+                "recipients": recips,
+                "recipient_count": int(r.get("recipient_count") or len(recips)),
+                "sent_count": int(r.get("sent_count") or 0),
+                "failed_count": int(r.get("failed_count") or 0),
+                "subject": r.get("subject") or "",
+                "body_preview": r.get("body_preview") or "",
+                "target_mode": r.get("target_mode") or "direct",
+                "created_at": r.get("created_at") or "",
+            }
+        )
+    return out
+
+
+async def get_admin_stats() -> dict:
+    await ensure_schema()
+    now_dt = datetime.now(timezone.utc)
+    since_7d = (now_dt - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_30d = (now_dt - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    results = await _run_statements(
+        [
+            ("SELECT verified, frequency, COUNT(*) AS cnt FROM subscribers GROUP BY verified, frequency", []),
+            ("SELECT channel_type, frequency, COUNT(*) AS cnt FROM webhook_subscriptions GROUP BY channel_type, frequency", []),
+            ("SELECT COUNT(*) AS cnt FROM sent_alerts", []),
+            ("SELECT COUNT(*) AS cnt FROM sent_alerts WHERE sent_at >= ?", [since_7d]),
+            ("SELECT COUNT(*) AS cnt FROM sent_alerts WHERE sent_at >= ?", [since_30d]),
+            ("SELECT COUNT(*) AS cnt FROM sent_webhook_alerts", []),
+            ("SELECT COUNT(*) AS cnt FROM sent_webhook_alerts WHERE sent_at >= ?", [since_7d]),
+            ("SELECT COUNT(*) AS cnt FROM admin_email_log", []),
+        ]
+    )
+
+    total_subs = 0
+    verified_subs = 0
+    unverified_subs = 0
+    cadence_counts = {"daily": 0, "weekly": 0, "monthly": 0}
+    for r in results[0]:
+        cnt = int(r.get("cnt") or 0)
+        total_subs += cnt
+        freq = normalize_frequency(r.get("frequency"))
+        if bool(r.get("verified")):
+            verified_subs += cnt
+            cadence_counts[freq] = cadence_counts.get(freq, 0) + cnt
+        else:
+            unverified_subs += cnt
+
+    total_webhooks = 0
+    webhook_by_type = {"slack": 0, "teams": 0, "discord": 0}
+    for r in results[1]:
+        cnt = int(r.get("cnt") or 0)
+        total_webhooks += cnt
+        ct = (r.get("channel_type") or "").lower()
+        if ct in webhook_by_type:
+            webhook_by_type[ct] += cnt
+
+    return {
+        "subscribers": {
+            "total": total_subs,
+            "verified": verified_subs,
+            "unverified": unverified_subs,
+            "by_frequency": cadence_counts,
+        },
+        "webhooks": {
+            "total": total_webhooks,
+            "by_type": webhook_by_type,
+        },
+        "sent_alerts": {
+            "email_total": int(results[2][0]["cnt"] or 0) if results[2] else 0,
+            "email_7d": int(results[3][0]["cnt"] or 0) if results[3] else 0,
+            "email_30d": int(results[4][0]["cnt"] or 0) if results[4] else 0,
+            "webhook_total": int(results[5][0]["cnt"] or 0) if results[5] else 0,
+            "webhook_7d": int(results[6][0]["cnt"] or 0) if results[6] else 0,
+        },
+        "admin_emails_sent_batches": int(results[7][0]["cnt"] or 0) if results[7] else 0,
+    }
+
 

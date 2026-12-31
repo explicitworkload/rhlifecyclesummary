@@ -25,8 +25,13 @@ An interactive, live dashboard that aggregates and tracks end-of-life (EOL), sup
 
 - ⚡ **Real-Time API Data** — Pulls support lifecycle phases directly from Red Hat's public API endpoints.
 - 🏷️ **Dynamic Status Resolution** — Evaluates live phase windows (Full Support, EUS, Maintenance, EOM, EOL) against today's date to compute accurate status badges.
-- 🤖 **AI-Powered Lifecycle Advisor** — An integrated chatbot that answers product lifecycle questions, powered by Azure OpenAI & Groq. Supports tool-calling to look up live data from the Red Hat API.
-- 📅 **.ics Calendar Export** — Download calendar events for active product versions with built-in alert triggers at **120, 90, 60, and 30 days** before expiry. Compatible with Outlook, Google Calendar, and Apple Calendar.
+- 🤖 **AI-Powered Lifecycle Advisor** — Integrated chatbot grounded with live Red Hat API data (supports OpenAI-compatible primary endpoint, Azure OpenAI, and Groq fallbacks) with dynamically refreshed sample prompts.
+- 🔔 **Multi-Channel Expiration Alerts** —
+  - **Email Alerts (Resend + Turso):** Double opt-in subscriptions with per-subscriber **Weekly (Mondays)**, **Daily**, or **Monthly (1st)** cadence, customizable **120 / 90 / 60 / 30 day** thresholds, and self-service Manage/Unsubscribe links.
+  - **Slack, Microsoft Teams & Discord Webhooks:** SSRF-allowlisted webhook delivery with rich cards and per-webhook cadence.
+  - **Live Webcal (`/calendar.ics`) & Atom Feed (`/feed.xml`):** Auto-updating calendar subscriptions and RSS/Atom feeds filtered by product/version.
+  - **Prometheus `/metrics` & `/api/expiring` JSON:** Ready for OpenShift Monitoring, Alertmanager, Ansible, and CI pipelines.
+- 🛡️ **Built-In Admin Console (`/admin`)** — Dual-auth (`ADMIN_PASSWORD` + one-time Resend magic link) backend to manage subscribers and webhooks, send direct or product-filtered emails with live preview and audit log, run dry-run dispatch simulations, inspect/reset sent-alert history, and force-refresh the Red Hat lifecycle cache.
 - ⏳ **EOL Urgency Counters** — Visual badges flag versions nearing support expiration within 120 days.
 - 🔍 **Quick Filter & Search** — Search by product name, major/minor version, and filter out End of Life or End of Maintenance entries.
 - 📱 **Responsive UI** — Mobile-friendly card layout with sticky search bar, built on Bootstrap 5 in a dark enterprise theme.
@@ -36,16 +41,17 @@ An interactive, live dashboard that aggregates and tracks end-of-life (EOL), sup
 ## 🏗️ Architecture
 
 ```text
-Browser ──► GET / ──► FastAPI (Jinja2) ──► index.html
-         ──► GET /api/data ──► Fan-out async httpx ──► Red Hat Lifecycle API
-         ──► POST /api/chat ──► Azure OpenAI / Groq ──► Tool calls ──► Red Hat Lifecycle API
+Browser ──► GET / ──────────────────► FastAPI (Jinja2) ──► index.html
+        ──► GET /admin ─────────────► Admin Router (HMAC Cookie / Magic Link) ──► admin.html
+        ──► GET /api/data ──────────► Fan-out async httpx ──► Red Hat Lifecycle API
+        ──► POST /api/chat ─────────► Live Context Grounding + LLM Chain ──► Red Hat Lifecycle API
+        ──► GET /calendar.ics, /feed.xml, /metrics, /api/expiring
+Cron    ──► POST /api/alerts/dispatch ──► Turso HTTP (/v2/pipeline) ──► Resend & Slack/Teams/Discord
 ```
 
-**Single-file backend** (`app.py`) — Product config, async API fetching, date parsing, chat endpoint with LLM tool-calling loop, and route handlers.
-
-**Single-file frontend** (`templates/index.html`) — Jinja2-served HTML with inline JS/CSS. No build step, no bundler.
-
-**AI Chat** — The Lifecycle Advisor uses Azure OpenAI gpt-4 as the primary backend with Groq gpt-oss-120b as fallback. It supports a 12-iteration tool-calling loop to look up live lifecycle data before generating responses. Rate limit retries are handled automatically.
+- **Modular FastAPI Backend:** `app.py` (dashboard, feeds, Prometheus metrics, AI advisor, alert dispatch), `admin.py` (authenticated `/admin` console & API), `alerts_store.py` (Turso HTTP + local SQLite fallback with automatic startup migrations), `email_sender.py` (Resend HTTPS), and `webhook_sender.py` (Slack/Teams/Discord).
+- **Zero-Build Frontend:** `templates/index.html` and `templates/admin.html` served via Jinja2 with Bootstrap 5 and vanilla ES6 JavaScript.
+- **AI Chat:** Grounded server-side with live Red Hat lifecycle records plus tool-calling across a configurable `LLM_PRIORITY` chain (`primary → azure → groq`).
 
 ---
 
@@ -55,11 +61,13 @@ Browser ──► GET / ──► FastAPI (Jinja2) ──► index.html
 | :--- | :--- |
 | Backend | Python 3.12+, FastAPI, httpx, Jinja2 |
 | Frontend | Vanilla JS (ES6+), Bootstrap 5, Bootstrap Icons |
-| AI / LLM | Azure OpenAI (primary), Groq (fallback) |
+| Storage | [Turso](https://turso.tech/) (libSQL over HTTPS) with local SQLite fallback |
+| Email & Notifications | [Resend](https://resend.com/) (HTTPS API), Slack / MS Teams / Discord Webhooks, Webcal, Atom 1.0, Prometheus |
+| AI / LLM | OpenAI-compatible primary, Azure OpenAI, Groq (configurable chain) |
 | Data Source | [Red Hat Product Life Cycles API](https://access.redhat.com/product-life-cycles/api/v1/products) |
 | Hosting | [Render](https://render.com/) |
 | DNS & Security | [Cloudflare](https://www.cloudflare.com/) (Proxied DNS, SSL/TLS Full Strict, Workers for failover) |
-| Monitoring | UptimeRobot / Cron-Job.org via `/health` endpoint |
+| Monitoring & Cron | UptimeRobot / Cron-Job.org via `/health` and `/api/alerts/dispatch` |
 
 ---
 
@@ -130,6 +138,10 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 | `TURSO_AUTH_TOKEN` | No | Turso database auth token |
 | `ALERTS_SQLITE_PATH` | No | Local SQLite fallback path when Turso is not configured (default `alerts.db`) |
 | `ALERT_DISPATCH_SECRET` | No | Bearer secret required by `POST /api/alerts/dispatch` for daily cron runs |
+| `ADMIN_PASSWORD` | No | Enables password sign-in on `/admin` (admin panel stays disabled if neither password nor magic link is configured) |
+| `ADMIN_EMAIL` | No | Enables one-time Resend magic-link sign-in on `/admin` (restricted to this exact email) and default "Send Test to Me" address |
+| `ADMIN_SESSION_SECRET` | No | Optional custom HMAC key for signing admin session cookies (auto-derived if omitted) |
+| `ADMIN_SESSION_TTL_HOURS` | No | Admin session cookie lifetime in hours (default `24`, range `1–168`) |
 
 ---
 
@@ -138,21 +150,24 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 | Endpoint | Methods | Description |
 | :--- | :--- | :--- |
 | `/` | `GET`, `HEAD` | Main dashboard UI |
+| `/admin` | `GET` | Authenticated Admin Console UI (password + Resend magic link) |
+| `/admin/magic` | `GET` | Consume single-use magic sign-in link and start admin session |
+| `/api/admin/*` | `GET`, `POST`, `PUT`, `DELETE` | Admin API for overview, subscribers, CSV export, direct/broadcast email, dry-run/live dispatch, alert history, webhooks, and cache refresh |
 | `/api/data` | `GET` | Aggregated JSON feed from Red Hat API |
 | `/api/chat` | `POST` | Lifecycle Advisor chat endpoint (SSE streaming) |
 | `/calendar.ics` | `GET` | Live subscribable Webcal (`webcal://`) iCalendar feed (`?items=RHEL:8,OCP:4.22&alarms=120,90,60,30`) |
 | `/feed.xml`, `/atom.xml` | `GET` | Atom 1.0 milestone feed for Slack `/feed subscribe`, MS Teams, and RSS readers |
 | `/metrics` | `GET` | Prometheus text exposition metrics (`rh_lifecycle_days_remaining`, filterable via `?items=` / `?products=`) |
 | `/api/expiring` | `GET` | JSON list of versions expiring within `?days=120` (for Ansible, CI, or scripts) |
-| `/api/alerts/config` | `GET` | Public alert configuration status (`email_enabled`, `store`) |
-| `/api/alerts/subscribe` | `POST` | Subscribe email to lifecycle alerts (double opt-in via Resend) |
+| `/api/alerts/config` | `GET` | Public alert configuration status (`email_enabled`, `store`, `default_frequency`) |
+| `/api/alerts/subscribe` | `POST` | Subscribe email to lifecycle alerts (double opt-in via Resend; supports `weekly`, `daily`, `monthly`) |
 | `/alerts/verify` | `GET` | Confirm double opt-in email subscription |
 | `/alerts/manage` | `GET` | Token-authenticated email alert preferences UI |
 | `/alerts/unsubscribe` | `GET`, `POST` | One-click email unsubscribe (supports RFC 8058 POST) |
 | `/api/webhooks/subscribe` | `POST` | Register & verify a Slack, Microsoft Teams, or Discord webhook URL |
 | `/webhooks/manage` | `GET` | Token-authenticated webhook preferences & removal UI |
 | `/webhooks/unsubscribe` | `GET`, `POST` | One-click webhook removal |
-| `/api/alerts/dispatch` | `POST` | Trigger daily email + webhook alert dispatch (requires `ALERT_DISPATCH_SECRET`) |
+| `/api/alerts/dispatch` | `POST` | Trigger cadence-aware email + webhook alert dispatch (requires `ALERT_DISPATCH_SECRET`; optional `?force=true`) |
 | `/health` | `GET`, `HEAD` | Health check — returns `{"status": "ok"}` |
 | `/robots.txt` | `GET` | Web crawler rules |
 
@@ -167,10 +182,12 @@ rh-lifecycle-summary/
 │   ├── release-latest.yml          # Build & push :latest to GHCR on main
 │   └── release.yml                 # Tagged release build
 ├── templates/
-│   └── index.html                  # Jinja2 dashboard UI (inline JS/CSS)
+│   ├── index.html                  # Jinja2 dashboard UI (inline JS/CSS)
+│   └── admin.html                  # Admin console UI (/admin)
 ├── app.py                          # FastAPI backend, feeds, metrics, chat & alert routes
+├── admin.py                        # Admin console router (auth, subscriber/email/dispatch mgmt)
 ├── alerts_store.py                 # Turso HTTP (/v2/pipeline) + local SQLite store
-├── email_sender.py                 # Resend HTTPS email sender (verification & digests)
+├── email_sender.py                 # Resend HTTPS email sender (verification, digests & direct)
 ├── webhook_sender.py               # Slack, MS Teams & Discord webhook sender (SSRF-allowlisted)
 ├── azure_token_refresh.py          # Azure OAuth2 client credentials token manager
 ├── Dockerfile                      # Container build
@@ -180,6 +197,23 @@ rh-lifecycle-summary/
 ├── .env.sample                     # Environment variable template
 └── README.md
 ```
+
+---
+
+## 🛡️ Admin Console (`/admin`)
+
+The built-in admin panel is disabled by default until configured via environment variables:
+
+- `ADMIN_PASSWORD`: enables passphrase login on `/admin`.
+- `ADMIN_EMAIL`: enables passwordless 15-minute one-time **Magic Link** sign-in via Resend (only sent to this exact address) and sets the default target for "Send Test to Me".
+- `ADMIN_SESSION_SECRET` *(optional)*: custom HMAC signing key for stateless `HttpOnly` session cookies.
+
+Features include:
+- **Overview & System Health:** Subscriber/webhook counts by cadence, Turso/Resend/LLM status, and a one-click Red Hat lifecycle cache refresh.
+- **Subscriber Management:** Add/edit/verify/delete subscribers, resend verification emails, send `[TEST]` digests, clear alert history, and export CSV.
+- **Direct & Broadcast Email Composer:** Send branded HTML emails to specific address(es), selected subscribers, all verified subscribers, or subscribers watching a specific Red Hat product, with live preview and a Turso audit log.
+- **Dispatch Dry-Run & Alert History:** Simulate what would send on Today / Next Monday / 1st of Month without sending, trigger live dispatch manually, and inspect/reset `sent_alerts` rows.
+- **Webhook Management:** Edit, test, clear history, or delete Slack / Microsoft Teams / Discord webhooks.
 
 ---
 

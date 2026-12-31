@@ -1,0 +1,1760 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Admin Console — Red Hat Product Lifecycle Dashboard</title>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23ee0000'><path d='M6.5 1A1.5 1.5 0 0 0 5 2.5V3H2.5A1.5 1.5 0 0 0 1 4.5V7H.5a.5.5 0 0 0 0 1H1v1.5H.5a.5.5 0 0 0 0 1H1v2.5A1.5 1.5 0 0 0 2.5 14.5H5v.5a.5.5 0 0 0 1 0V14.5h1.5v.5a.5.5 0 0 0 1 0V14.5h2.5a1.5 1.5 0 0 0 1.5-1.5V10.5h.5a.5.5 0 0 0 0-1H15V8h.5a.5.5 0 0 0 0-1H15V4.5A1.5 1.5 0 0 0 13.5 3H11v-.5a.5.5 0 0 0-1 0V3H8.5v-.5a.5.5 0 0 0-1 0V3H6.5v-.5z'/></svg>">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <style>
+        :root {
+            --rh-red: #ee0000;
+            --rh-bg: #121519;
+            --rh-card: #1e2228;
+            --rh-surface: #16191d;
+            --rh-border: #343a40;
+        }
+        body {
+            background-color: var(--rh-bg);
+            color: #e9ecef;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            min-height: 100vh;
+        }
+        .admin-navbar {
+            background-color: var(--rh-card);
+            border-bottom: 2px solid var(--rh-red);
+        }
+        .admin-card {
+            background-color: var(--rh-card);
+            border: 1px solid var(--rh-border);
+            border-radius: 10px;
+        }
+        .kpi-card {
+            background-color: var(--rh-card);
+            border: 1px solid var(--rh-border);
+            border-top: 3px solid var(--rh-red);
+            border-radius: 10px;
+        }
+        .nav-pills .nav-link {
+            color: #ced4da;
+            border-radius: 8px;
+            font-weight: 500;
+            padding: 0.5rem 0.9rem;
+        }
+        .nav-pills .nav-link.active {
+            background-color: var(--rh-red);
+            color: #fff;
+        }
+        .nav-pills .nav-link:hover:not(.active) {
+            background-color: #2b3036;
+            color: #fff;
+        }
+        .table-admin th {
+            font-size: 0.74rem;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #adb5bd;
+            background-color: var(--rh-surface);
+            border-color: var(--rh-border);
+        }
+        .table-admin td {
+            border-color: #2a2f36;
+            vertical-align: middle;
+            font-size: 0.88rem;
+        }
+        .watch-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            background: #2b3036;
+            border: 1px solid #495057;
+            border-radius: 20px;
+            padding: 0.2rem 0.65rem;
+            font-size: 0.8rem;
+        }
+        .watch-chip button {
+            background: none;
+            border: none;
+            color: #adb5bd;
+            padding: 0;
+            line-height: 1;
+            cursor: pointer;
+        }
+        .watch-chip button:hover {
+            color: #ff6b6b;
+        }
+        .preview-frame {
+            width: 100%;
+            min-height: 460px;
+            border: 1px solid var(--rh-border);
+            border-radius: 8px;
+            background: #121519;
+        }
+        .subscriber-checklist {
+            max-height: 200px;
+            overflow-y: auto;
+            background: var(--rh-surface);
+            border: 1px solid var(--rh-border);
+            border-radius: 8px;
+            padding: 0.5rem;
+        }
+        .badge-cadence-daily { background-color: #dc3545; color: #fff; }
+        .badge-cadence-weekly { background-color: #0d6efd; color: #fff; }
+        .badge-cadence-monthly { background-color: #6f42c1; color: #fff; }
+        .login-wrap {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 1.5rem;
+        }
+        .login-card {
+            width: 100%;
+            max-width: 460px;
+            background: var(--rh-card);
+            border: 1px solid var(--rh-border);
+            border-top: 4px solid var(--rh-red);
+            border-radius: 12px;
+            padding: 2rem;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        }
+        .mono-sm {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.8rem;
+        }
+    </style>
+</head>
+<body>
+
+{% if not admin_configured %}
+<!-- ============================================================ -->
+<!-- ADMIN DISABLED VIEW                                          -->
+<!-- ============================================================ -->
+<div class="login-wrap">
+    <div class="login-card">
+        <div class="d-flex align-items-center gap-2 mb-3">
+            <i class="bi bi-shield-lock-fill text-danger fs-4"></i>
+            <h1 class="h5 mb-0 fw-bold">Admin Console Disabled</h1>
+        </div>
+        <p class="text-secondary small">
+            For security, <code>/admin</code> stays disabled until at least one authentication method is configured in your environment variables (Render / Docker).
+        </p>
+        <div class="p-3 rounded mb-3 mono-sm" style="background:#16191d;border:1px solid #343a40;">
+            <div><span class="text-danger">ADMIN_PASSWORD</span>=your-strong-passphrase</div>
+            <div><span class="text-info">ADMIN_EMAIL</span>=you@example.com <span class="text-secondary"># optional magic-link fallback</span></div>
+            <div><span class="text-secondary">ADMIN_SESSION_SECRET=... # optional custom cookie key</span></div>
+        </div>
+        <p class="text-secondary small mb-4">
+            After setting <code>ADMIN_PASSWORD</code> (and optionally <code>ADMIN_EMAIL</code> for Resend magic-link sign-in), redeploy or restart the container.
+        </p>
+        <a href="/" class="btn btn-outline-light btn-sm w-100">
+            <i class="bi bi-arrow-left me-1"></i>Back to Lifecycle Dashboard
+        </a>
+    </div>
+</div>
+
+{% elif not authenticated %}
+<!-- ============================================================ -->
+<!-- ADMIN LOGIN VIEW                                             -->
+<!-- ============================================================ -->
+<div class="login-wrap">
+    <div class="login-card">
+        <div class="d-flex align-items-center justify-content-between mb-3">
+            <div class="d-flex align-items-center gap-2">
+                <i class="bi bi-shield-lock-fill text-danger fs-4"></i>
+                <div>
+                    <h1 class="h5 mb-0 fw-bold">Admin Sign In</h1>
+                    <div class="text-secondary" style="font-size:0.78rem;">Red Hat Product Lifecycle Dashboard</div>
+                </div>
+            </div>
+            <a href="/" class="btn btn-outline-secondary btn-sm" title="Back to Dashboard">
+                <i class="bi bi-house"></i>
+            </a>
+        </div>
+
+        {% if auth_error %}
+        <div class="alert alert-danger py-2 px-3 small mb-3">
+            <i class="bi bi-exclamation-triangle-fill me-1"></i>{{ auth_error }}
+        </div>
+        {% endif %}
+        <div id="loginAlert" class="alert d-none py-2 px-3 small mb-3"></div>
+
+        {% if password_enabled and magic_link_enabled %}
+        <ul class="nav nav-pills nav-fill mb-3 gap-1" role="tablist">
+            <li class="nav-item">
+                <button class="nav-link active btn-sm" data-bs-toggle="pill" data-bs-target="#panePassword" type="button">
+                    <i class="bi bi-key me-1"></i>Password
+                </button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link btn-sm" data-bs-toggle="pill" data-bs-target="#paneMagic" type="button">
+                    <i class="bi bi-envelope-check me-1"></i>Magic Link
+                </button>
+            </li>
+        </ul>
+        {% endif %}
+
+        <div class="tab-content">
+            {% if password_enabled %}
+            <div class="tab-pane fade show active" id="panePassword">
+                <form id="passwordLoginForm">
+                    <div class="mb-3">
+                        <label for="adminPasswordInput" class="form-label small text-secondary">Admin Password</label>
+                        <input type="password" id="adminPasswordInput" class="form-control" autocomplete="current-password" required autofocus placeholder="Enter ADMIN_PASSWORD">
+                    </div>
+                    <button type="submit" id="passwordLoginBtn" class="btn btn-danger w-100 fw-semibold">
+                        <i class="bi bi-box-arrow-in-right me-1"></i>Sign In
+                    </button>
+                </form>
+            </div>
+            {% endif %}
+
+            {% if magic_link_enabled %}
+            <div class="tab-pane fade {% if not password_enabled %}show active{% endif %}" id="paneMagic">
+                <form id="magicLinkForm">
+                    <div class="mb-3">
+                        <label for="adminMagicEmailInput" class="form-label small text-secondary">Configured Admin Email</label>
+                        <input type="email" id="adminMagicEmailInput" class="form-control" autocomplete="email" required placeholder="admin@example.com">
+                        <div class="form-text">A 15-minute one-time sign-in link will be emailed via Resend.</div>
+                    </div>
+                    <button type="submit" id="magicLinkBtn" class="btn btn-danger w-100 fw-semibold">
+                        <i class="bi bi-send me-1"></i>Send Magic Sign-In Link
+                    </button>
+                </form>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+(function() {
+    const alertBox = document.getElementById('loginAlert');
+    function showLoginAlert(msg, type) {
+        alertBox.className = `alert alert-${type} py-2 px-3 small mb-3`;
+        alertBox.textContent = msg;
+    }
+
+    const pwForm = document.getElementById('passwordLoginForm');
+    if (pwForm) {
+        pwForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('passwordLoginBtn');
+            const password = document.getElementById('adminPasswordInput').value;
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/admin/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    body: JSON.stringify({ password }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    showLoginAlert(data.error || 'Sign-in failed.', 'danger');
+                    btn.disabled = false;
+                    return;
+                }
+                window.location.href = '/admin';
+            } catch (err) {
+                showLoginAlert('Network error during sign-in.', 'danger');
+                btn.disabled = false;
+            }
+        });
+    }
+
+    const magicForm = document.getElementById('magicLinkForm');
+    if (magicForm) {
+        magicForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('magicLinkBtn');
+            const email = document.getElementById('adminMagicEmailInput').value.trim();
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/admin/magic-link', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    body: JSON.stringify({ email }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    showLoginAlert(data.error || 'Failed to send magic link.', 'danger');
+                } else {
+                    showLoginAlert(data.message || 'Check your inbox for the sign-in link.', 'success');
+                }
+            } catch (err) {
+                showLoginAlert('Network error requesting magic link.', 'danger');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    }
+})();
+</script>
+
+{% else %}
+<!-- ============================================================ -->
+<!-- AUTHENTICATED ADMIN CONSOLE                                  -->
+<!-- ============================================================ -->
+<nav class="navbar admin-navbar px-3 py-2 sticky-top">
+    <div class="container-fluid d-flex align-items-center justify-content-between gap-2">
+        <div class="d-flex align-items-center gap-2">
+            <i class="bi bi-shield-check text-danger fs-5"></i>
+            <span class="fw-bold">RH Lifecycle Admin</span>
+            <span class="badge text-bg-secondary d-none d-sm-inline" style="font-size:0.7rem;">
+                {{ 'Magic Link' if session_method == 'magic_link' else 'Password' }} Session
+            </span>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            <a href="/" class="btn btn-outline-light btn-sm">
+                <i class="bi bi-box-arrow-up-right me-1"></i>Dashboard
+            </a>
+            <button id="logoutBtn" class="btn btn-outline-danger btn-sm">
+                <i class="bi bi-box-arrow-right me-1"></i>Sign Out
+            </button>
+        </div>
+    </div>
+</nav>
+
+<div class="container-fluid px-3 px-lg-4 py-4" style="max-width: 1440px;">
+    <!-- Navigation Tabs -->
+    <ul class="nav nav-pills mb-4 gap-2 flex-wrap" id="adminTabs" role="tablist">
+        <li class="nav-item">
+            <button class="nav-link active" id="tab-overview-btn" data-bs-toggle="pill" data-bs-target="#tab-overview" type="button">
+                <i class="bi bi-speedometer2 me-1"></i>Overview
+            </button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-subscribers-btn" data-bs-toggle="pill" data-bs-target="#tab-subscribers" type="button">
+                <i class="bi bi-people me-1"></i>Subscribers <span class="badge bg-dark ms-1" id="navSubCount">—</span>
+            </button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-email-btn" data-bs-toggle="pill" data-bs-target="#tab-email" type="button">
+                <i class="bi bi-envelope-paper me-1"></i>Send Email
+            </button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-dispatch-btn" data-bs-toggle="pill" data-bs-target="#tab-dispatch" type="button">
+                <i class="bi bi-send-check me-1"></i>Dispatch &amp; History
+            </button>
+        </li>
+        <li class="nav-item">
+            <button class="nav-link" id="tab-webhooks-btn" data-bs-toggle="pill" data-bs-target="#tab-webhooks" type="button">
+                <i class="bi bi-plug me-1"></i>Webhooks <span class="badge bg-dark ms-1" id="navWhCount">—</span>
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content">
+        <!-- ==================== TAB 1: OVERVIEW ==================== -->
+        <div class="tab-pane fade show active" id="tab-overview">
+            <div class="row g-3 mb-4">
+                <div class="col-sm-6 col-xl-3">
+                    <div class="kpi-card p-3 h-100">
+                        <div class="text-secondary small text-uppercase fw-semibold">Email Subscribers</div>
+                        <div class="d-flex align-items-baseline gap-2 mt-1">
+                            <span class="fs-2 fw-bold" id="kpiSubsTotal">—</span>
+                            <span class="small text-success" id="kpiSubsVerified"></span>
+                            <span class="small text-warning" id="kpiSubsUnverified"></span>
+                        </div>
+                        <div class="mt-2 d-flex gap-1 flex-wrap" id="kpiCadencePills"></div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="kpi-card p-3 h-100">
+                        <div class="text-secondary small text-uppercase fw-semibold">Registered Webhooks</div>
+                        <div class="fs-2 fw-bold mt-1" id="kpiWhTotal">—</div>
+                        <div class="small text-secondary mt-2" id="kpiWhBreakdown">—</div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="kpi-card p-3 h-100">
+                        <div class="text-secondary small text-uppercase fw-semibold">Lifecycle Alerts Sent</div>
+                        <div class="fs-2 fw-bold mt-1" id="kpiAlertsTotal">—</div>
+                        <div class="small text-secondary mt-2" id="kpiAlertsRecent">—</div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="kpi-card p-3 h-100">
+                        <div class="text-secondary small text-uppercase fw-semibold">Admin Email Batches</div>
+                        <div class="fs-2 fw-bold mt-1" id="kpiAdminBatches">—</div>
+                        <div class="small text-secondary mt-2" id="kpiServerUtc">—</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row g-3">
+                <div class="col-lg-7">
+                    <div class="admin-card p-3 h-100">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h2 class="h6 mb-0 fw-bold"><i class="bi bi-hdd-stack me-2 text-danger"></i>System Health &amp; Configuration</h2>
+                            <button class="btn btn-outline-light btn-sm" id="btnRefreshOverview">
+                                <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+                            </button>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-admin mb-0">
+                                <tbody id="systemHealthBody">
+                                    <tr><td class="text-secondary">Loading...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-lg-5">
+                    <div class="admin-card p-3 mb-3">
+                        <h2 class="h6 mb-2 fw-bold"><i class="bi bi-cloud-arrow-down me-2 text-danger"></i>Red Hat Lifecycle Cache</h2>
+                        <p class="small text-secondary mb-3" id="cacheStatusText">Checking cache status...</p>
+                        <button class="btn btn-danger btn-sm" id="btnForceCacheRefresh">
+                            <i class="bi bi-arrow-repeat me-1"></i>Force Refresh Red Hat Data
+                        </button>
+                    </div>
+                    <div class="admin-card p-3">
+                        <h2 class="h6 mb-2 fw-bold"><i class="bi bi-link-45deg me-2 text-danger"></i>Public Integration Endpoints</h2>
+                        <div class="d-flex flex-wrap gap-2">
+                            <a href="/calendar.ics" target="_blank" class="btn btn-outline-secondary btn-sm"><i class="bi bi-calendar3 me-1"></i>/calendar.ics</a>
+                            <a href="/feed.xml" target="_blank" class="btn btn-outline-secondary btn-sm"><i class="bi bi-rss me-1"></i>/feed.xml</a>
+                            <a href="/metrics" target="_blank" class="btn btn-outline-secondary btn-sm"><i class="bi bi-graph-up me-1"></i>/metrics</a>
+                            <a href="/api/expiring" target="_blank" class="btn btn-outline-secondary btn-sm"><i class="bi bi-braces me-1"></i>/api/expiring</a>
+                            <a href="/api/alerts/config" target="_blank" class="btn btn-outline-secondary btn-sm"><i class="bi bi-gear me-1"></i>/api/alerts/config</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== TAB 2: SUBSCRIBERS ==================== -->
+        <div class="tab-pane fade" id="tab-subscribers">
+            <div class="admin-card p-3">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div class="d-flex flex-wrap align-items-center gap-2 flex-grow-1">
+                        <input type="search" id="subSearch" class="form-control form-control-sm" style="max-width:260px;" placeholder="Search email or product...">
+                        <select id="subStatusFilter" class="form-select form-select-sm" style="max-width:150px;">
+                            <option value="all">All statuses</option>
+                            <option value="verified">Verified only</option>
+                            <option value="unverified">Unverified only</option>
+                        </select>
+                        <select id="subFreqFilter" class="form-select form-select-sm" style="max-width:150px;">
+                            <option value="all">All cadences</option>
+                            <option value="weekly">Weekly</option>
+                            <option value="daily">Daily</option>
+                            <option value="monthly">Monthly</option>
+                        </select>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button class="btn btn-danger btn-sm" id="btnOpenAddSub">
+                            <i class="bi bi-person-plus me-1"></i>Add Subscriber
+                        </button>
+                        <a href="/api/admin/subscribers/export.csv" class="btn btn-outline-light btn-sm">
+                            <i class="bi bi-download me-1"></i>Export CSV
+                        </a>
+                        <button class="btn btn-outline-secondary btn-sm" id="btnReloadSubs">
+                            <i class="bi bi-arrow-clockwise"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-hover table-admin mb-0">
+                        <thead>
+                            <tr>
+                                <th>Email</th>
+                                <th>Status</th>
+                                <th>Cadence</th>
+                                <th>Watching</th>
+                                <th>Thresholds</th>
+                                <th>Sent</th>
+                                <th>Created</th>
+                                <th class="text-end">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="subscribersTableBody">
+                            <tr><td colspan="8" class="text-center text-secondary py-4">Loading subscribers...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== TAB 3: SEND EMAIL ==================== -->
+        <div class="tab-pane fade" id="tab-email">
+            <div class="row g-3 mb-4">
+                <div class="col-lg-6">
+                    <div class="admin-card p-3 h-100">
+                        <h2 class="h6 fw-bold mb-3"><i class="bi bi-envelope-plus me-2 text-danger"></i>Compose Direct / Broadcast Email</h2>
+                        <div class="small text-secondary mb-3">
+                            Sending from: <span class="text-light mono-sm">{{ email_from }}</span>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Recipients</label>
+                            <div class="btn-group w-100 flex-wrap" role="group">
+                                <input type="radio" class="btn-check" name="emailMode" id="modeDirect" value="direct" checked>
+                                <label class="btn btn-outline-secondary btn-sm" for="modeDirect">Specific Email(s)</label>
+
+                                <input type="radio" class="btn-check" name="emailMode" id="modeSelected" value="selected">
+                                <label class="btn btn-outline-secondary btn-sm" for="modeSelected">Pick Subscribers</label>
+
+                                <input type="radio" class="btn-check" name="emailMode" id="modeAllVerified" value="all_verified">
+                                <label class="btn btn-outline-secondary btn-sm" for="modeAllVerified">All Verified</label>
+
+                                <input type="radio" class="btn-check" name="emailMode" id="modeProduct" value="product">
+                                <label class="btn btn-outline-secondary btn-sm" for="modeProduct">By Product</label>
+                            </div>
+                        </div>
+
+                        <!-- Mode-specific target controls -->
+                        <div id="targetDirectWrap" class="mb-3">
+                            <label for="directEmailsInput" class="form-label small text-secondary">Email address(es) — comma or newline separated</label>
+                            <textarea id="directEmailsInput" class="form-control form-control-sm mono-sm" rows="2" placeholder="user1@example.com, user2@example.com"></textarea>
+                        </div>
+
+                        <div id="targetSelectedWrap" class="mb-3 d-none">
+                            <div class="d-flex justify-content-between align-items-center mb-1">
+                                <span class="small text-secondary">Select subscribers (<span id="selectedSubCount">0</span> selected)</span>
+                                <div class="d-flex gap-2">
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" id="btnSelectAllVerified">Verified</button>
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none text-secondary" id="btnClearSelectedSubs">Clear</button>
+                                </div>
+                            </div>
+                            <div class="subscriber-checklist" id="emailSubChecklist"></div>
+                        </div>
+
+                        <div id="targetAllVerifiedWrap" class="mb-3 d-none">
+                            <div class="alert alert-info py-2 px-3 small mb-0">
+                                <i class="bi bi-people-fill me-1"></i>Will send to all <strong id="allVerifiedRecipientCount">0</strong> verified subscribers (with Manage &amp; Unsubscribe links automatically attached).
+                            </div>
+                        </div>
+
+                        <div id="targetProductWrap" class="mb-3 d-none">
+                            <label for="emailProductFilter" class="form-label small text-secondary">Verified subscribers watching product (includes "All products" subscribers)</label>
+                            <select id="emailProductFilter" class="form-select form-select-sm"></select>
+                            <div class="form-text" id="productRecipientHint">0 verified subscribers match.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="emailSubjectInput" class="form-label small fw-semibold">Subject</label>
+                            <input type="text" id="emailSubjectInput" class="form-control form-control-sm" maxlength="200" placeholder="e.g., Red Hat OpenShift 4.18 Support Update">
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="emailBodyInput" class="form-label small fw-semibold">Message Body</label>
+                            <textarea id="emailBodyInput" class="form-control form-control-sm" rows="7" placeholder="Write your message here...&#10;&#10;Supports blank lines for paragraphs, **bold**, - bullet lists, and automatic https:// links."></textarea>
+                        </div>
+
+                        <div class="row g-2 mb-3">
+                            <div class="col-sm-5">
+                                <label for="emailCtaLabel" class="form-label small text-secondary">Optional Button Label</label>
+                                <input type="text" id="emailCtaLabel" class="form-control form-control-sm" placeholder="View Dashboard">
+                            </div>
+                            <div class="col-sm-7">
+                                <label for="emailCtaUrl" class="form-label small text-secondary">Optional Button URL</label>
+                                <input type="url" id="emailCtaUrl" class="form-control form-control-sm" placeholder="https://rhlifecycle.kubernetes.day">
+                            </div>
+                        </div>
+
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="button" class="btn btn-outline-light btn-sm" id="btnPreviewEmail">
+                                <i class="bi bi-eye me-1"></i>Refresh Preview
+                            </button>
+                            <button type="button" class="btn btn-outline-warning btn-sm" id="btnSendTestEmail">
+                                <i class="bi bi-flask me-1"></i>Send Test to Me
+                            </button>
+                            <button type="button" class="btn btn-danger btn-sm ms-auto fw-semibold" id="btnSendCustomEmail">
+                                <i class="bi bi-send-fill me-1"></i>Send Email
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-lg-6">
+                    <div class="admin-card p-3 h-100 d-flex flex-column">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <h2 class="h6 fw-bold mb-0"><i class="bi bi-window me-2 text-danger"></i>Live Email Preview</h2>
+                            <span class="small text-secondary">Branded Red Hat HTML template</span>
+                        </div>
+                        <iframe id="emailPreviewFrame" class="preview-frame flex-grow-1" sandbox="allow-same-origin" title="Email preview"></iframe>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Admin Email Audit Log -->
+            <div class="admin-card p-3">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h2 class="h6 fw-bold mb-0"><i class="bi bi-clock-history me-2 text-danger"></i>Sent Admin Emails Log</h2>
+                    <button class="btn btn-outline-secondary btn-sm" id="btnReloadEmailLog"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-admin mb-0">
+                        <thead>
+                            <tr>
+                                <th>Timestamp (UTC)</th>
+                                <th>Mode</th>
+                                <th>Subject</th>
+                                <th>Recipients</th>
+                                <th>Result</th>
+                            </tr>
+                        </thead>
+                        <tbody id="adminEmailLogBody">
+                            <tr><td colspan="5" class="text-center text-secondary py-3">Loading log...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== TAB 4: DISPATCH & HISTORY ==================== -->
+        <div class="tab-pane fade" id="tab-dispatch">
+            <div class="row g-3 mb-4">
+                <div class="col-lg-8">
+                    <div class="admin-card p-3 h-100">
+                        <h2 class="h6 fw-bold mb-2"><i class="bi bi-binoculars me-2 text-danger"></i>Dispatch Dry-Run Simulator</h2>
+                        <p class="small text-secondary mb-3">
+                            Simulate what <code>POST /api/alerts/dispatch</code> would send on any date without actually emailing anyone or modifying Turso.
+                        </p>
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                            <input type="date" id="simDateInput" class="form-control form-control-sm" style="max-width:170px;">
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnSimToday">Today</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnSimNextMon">Next Monday</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="btnSimFirstMonth">1st of Next Month</button>
+                            <div class="form-check ms-1">
+                                <input class="form-check-input" type="checkbox" id="simForceCheck">
+                                <label class="form-check-label small" for="simForceCheck">Force (ignore cadence)</label>
+                            </div>
+                            <button type="button" class="btn btn-danger btn-sm ms-auto" id="btnRunDryRun">
+                                <i class="bi bi-play-circle me-1"></i>Run Dry-Run
+                            </button>
+                        </div>
+                        <div id="dryRunResults" class="small text-secondary">
+                            Click <strong>Run Dry-Run</strong> to preview upcoming dispatches.
+                        </div>
+                    </div>
+                </div>
+                <div class="col-lg-4">
+                    <div class="admin-card p-3 h-100">
+                        <h2 class="h6 fw-bold mb-2"><i class="bi bi-lightning-charge me-2 text-danger"></i>Manual Live Dispatch</h2>
+                        <p class="small text-secondary mb-3">
+                            Trigger the live alert dispatcher right now (same pipeline as Cron-Job.org). Sent alerts are recorded in Turso for deduplication.
+                        </p>
+                        <div class="d-grid gap-2 mb-3">
+                            <button type="button" class="btn btn-outline-light btn-sm" id="btnLiveDispatchNormal">
+                                <i class="bi bi-send me-1"></i>Run Dispatch (Respect Cadence)
+                            </button>
+                            <button type="button" class="btn btn-outline-danger btn-sm" id="btnLiveDispatchForce">
+                                <i class="bi bi-exclamation-triangle me-1"></i>Run Dispatch (Force All Cadences)
+                            </button>
+                        </div>
+                        <pre id="liveDispatchOutput" class="p-2 rounded mono-sm d-none mb-0" style="background:#16191d;border:1px solid #343a40;max-height:220px;overflow:auto;"></pre>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Sent Alerts History -->
+            <div class="admin-card p-3">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div class="d-flex align-items-center gap-2">
+                        <h2 class="h6 fw-bold mb-0"><i class="bi bi-journal-check me-2 text-danger"></i>Sent Alerts Deduplication Log</h2>
+                        <div class="btn-group btn-group-sm" role="group">
+                            <button type="button" class="btn btn-danger" id="btnHistEmail">Email</button>
+                            <button type="button" class="btn btn-outline-secondary" id="btnHistWebhook">Webhook</button>
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <input type="search" id="histSearch" class="form-control form-control-sm" style="max-width:240px;" placeholder="Filter recipient or product...">
+                        <button class="btn btn-outline-secondary btn-sm" id="btnReloadHistory"><i class="bi bi-arrow-clockwise"></i></button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover table-admin mb-0">
+                        <thead>
+                            <tr>
+                                <th>Recipient</th>
+                                <th>Product</th>
+                                <th>Version</th>
+                                <th>Threshold</th>
+                                <th>Expiry Date</th>
+                                <th>Sent At (UTC)</th>
+                                <th class="text-end">Reset</th>
+                            </tr>
+                        </thead>
+                        <tbody id="alertHistoryBody">
+                            <tr><td colspan="7" class="text-center text-secondary py-3">Loading history...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== TAB 5: WEBHOOKS ==================== -->
+        <div class="tab-pane fade" id="tab-webhooks">
+            <div class="admin-card p-3">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h2 class="h6 fw-bold mb-0"><i class="bi bi-plug-fill me-2 text-danger"></i>Registered Webhooks (Slack / Teams / Discord)</h2>
+                    <button class="btn btn-outline-secondary btn-sm" id="btnReloadWebhooks"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover table-admin mb-0">
+                        <thead>
+                            <tr>
+                                <th>Platform</th>
+                                <th>Label / Endpoint</th>
+                                <th>Cadence</th>
+                                <th>Watching</th>
+                                <th>Thresholds</th>
+                                <th>Sent</th>
+                                <th class="text-end">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="webhooksTableBody">
+                            <tr><td colspan="7" class="text-center text-secondary py-4">Loading webhooks...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== ADD / EDIT SUBSCRIBER MODAL ==================== -->
+<div class="modal fade" id="subscriberModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content" style="background:#1e2228;border:1px solid #343a40;">
+            <div class="modal-header border-secondary">
+                <h5 class="modal-title fw-bold" id="subModalTitle">Add Subscriber</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="subModalId">
+                <div class="mb-3">
+                    <label for="subModalEmail" class="form-label small fw-semibold">Email Address</label>
+                    <input type="email" id="subModalEmail" class="form-control form-control-sm" placeholder="teammate@example.com">
+                </div>
+
+                <div class="row g-3 mb-3">
+                    <div class="col-sm-6">
+                        <label class="form-label small fw-semibold">Alert Cadence</label>
+                        <div class="btn-group w-100" role="group">
+                            <input type="radio" class="btn-check" name="subModalFreq" id="subFreqWeekly" value="weekly" checked>
+                            <label class="btn btn-outline-secondary btn-sm" for="subFreqWeekly">Weekly (Mon)</label>
+                            <input type="radio" class="btn-check" name="subModalFreq" id="subFreqDaily" value="daily">
+                            <label class="btn btn-outline-secondary btn-sm" for="subFreqDaily">Daily</label>
+                            <input type="radio" class="btn-check" name="subModalFreq" id="subFreqMonthly" value="monthly">
+                            <label class="btn btn-outline-secondary btn-sm" for="subFreqMonthly">Monthly (1st)</label>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label small fw-semibold">Reminder Thresholds</label>
+                        <div class="d-flex gap-3 pt-1">
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 sub-thr-cb" value="120" checked>120d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 sub-thr-cb" value="90" checked>90d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 sub-thr-cb" value="60" checked>60d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 sub-thr-cb" value="30" checked>30d</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label small fw-semibold">Watched Products &amp; Versions <span class="text-secondary fw-normal">(leave empty for All products)</span></label>
+                    <div class="row g-2 mb-2">
+                        <div class="col-sm-6">
+                            <select id="subWatchProdSelect" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-sm-4">
+                            <select id="subWatchVerSelect" class="form-select form-select-sm">
+                                <option value="*">All versions</option>
+                            </select>
+                        </div>
+                        <div class="col-sm-2">
+                            <button type="button" class="btn btn-outline-light btn-sm w-100" id="btnSubAddWatch">Add</button>
+                        </div>
+                    </div>
+                    <div id="subWatchChips" class="d-flex flex-wrap gap-2"></div>
+                </div>
+
+                <div class="d-flex flex-wrap gap-4 pt-2 border-top border-secondary">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="subModalVerified" checked>
+                        <label class="form-check-label small" for="subModalVerified">Verified (active immediately)</label>
+                    </div>
+                    <div class="form-check form-switch" id="subModalSendVerifyWrap">
+                        <input class="form-check-input" type="checkbox" id="subModalSendVerify">
+                        <label class="form-check-label small" for="subModalSendVerify">Send verification email (when unverified)</label>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger btn-sm fw-semibold" id="btnSaveSubscriber">Save Subscriber</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== EDIT WEBHOOK MODAL ==================== -->
+<div class="modal fade" id="webhookModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content" style="background:#1e2228;border:1px solid #343a40;">
+            <div class="modal-header border-secondary">
+                <h5 class="modal-title fw-bold">Edit Webhook</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="whModalId">
+                <div class="mb-3">
+                    <label for="whModalLabel" class="form-label small fw-semibold">Label</label>
+                    <input type="text" id="whModalLabel" class="form-control form-control-sm" maxlength="80" placeholder="#platform-alerts">
+                </div>
+                <div class="row g-3 mb-3">
+                    <div class="col-sm-6">
+                        <label class="form-label small fw-semibold">Alert Cadence</label>
+                        <div class="btn-group w-100" role="group">
+                            <input type="radio" class="btn-check" name="whModalFreq" id="whFreqWeekly" value="weekly" checked>
+                            <label class="btn btn-outline-secondary btn-sm" for="whFreqWeekly">Weekly (Mon)</label>
+                            <input type="radio" class="btn-check" name="whModalFreq" id="whFreqDaily" value="daily">
+                            <label class="btn btn-outline-secondary btn-sm" for="whFreqDaily">Daily</label>
+                            <input type="radio" class="btn-check" name="whModalFreq" id="whFreqMonthly" value="monthly">
+                            <label class="btn btn-outline-secondary btn-sm" for="whFreqMonthly">Monthly (1st)</label>
+                        </div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label class="form-label small fw-semibold">Reminder Thresholds</label>
+                        <div class="d-flex gap-3 pt-1">
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 wh-thr-cb" value="120" checked>120d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 wh-thr-cb" value="90" checked>90d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 wh-thr-cb" value="60" checked>60d</label>
+                            <label class="small"><input type="checkbox" class="form-check-input me-1 wh-thr-cb" value="30" checked>30d</label>
+                        </div>
+                    </div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label small fw-semibold">Watched Products &amp; Versions</label>
+                    <div class="row g-2 mb-2">
+                        <div class="col-sm-6">
+                            <select id="whWatchProdSelect" class="form-select form-select-sm"></select>
+                        </div>
+                        <div class="col-sm-4">
+                            <select id="whWatchVerSelect" class="form-select form-select-sm">
+                                <option value="*">All versions</option>
+                            </select>
+                        </div>
+                        <div class="col-sm-2">
+                            <button type="button" class="btn btn-outline-light btn-sm w-100" id="btnWhAddWatch">Add</button>
+                        </div>
+                    </div>
+                    <div id="whWatchChips" class="d-flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger btn-sm fw-semibold" id="btnSaveWebhook">Save Webhook</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Toast container -->
+<div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastContainer"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+(function() {
+    const state = {
+        overview: null,
+        productCatalog: [],
+        subscribers: [],
+        webhooks: [],
+        history: { email_alerts: [], webhook_alerts: [] },
+        historyTab: 'email',
+        subModalItems: [],
+        whModalItems: [],
+        adminEmailHint: {{ admin_email_hint | tojson }},
+    };
+
+    const subModal = new bootstrap.Modal(document.getElementById('subscriberModal'));
+    const whModal = new bootstrap.Modal(document.getElementById('webhookModal'));
+
+    function esc(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function toast(msg, variant = 'success') {
+        const container = document.getElementById('toastContainer');
+        const el = document.createElement('div');
+        el.className = `toast align-items-center text-bg-${variant} border-0`;
+        el.setAttribute('role', 'alert');
+        el.innerHTML = `<div class="d-flex"><div class="toast-body small">${esc(msg)}</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>`;
+        container.appendChild(el);
+        const t = new bootstrap.Toast(el, { delay: 4000 });
+        el.addEventListener('hidden.bs.toast', () => el.remove());
+        t.show();
+    }
+
+    async function api(url, opts = {}) {
+        const headers = Object.assign({ 'X-Requested-With': 'fetch' }, opts.headers || {});
+        if (opts.body && !headers['Content-Type']) {
+            headers['Content-Type'] = 'application/json';
+        }
+        const res = await fetch(url, Object.assign({}, opts, { headers }));
+        if (res.status === 401) {
+            window.location.href = '/admin?error=Session+expired.+Please+sign+in+again.';
+            throw new Error('Unauthorized');
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        return data;
+    }
+
+    function cadenceBadge(freq) {
+        const f = (freq || 'weekly').toLowerCase();
+        const label = f === 'daily' ? 'Daily' : (f === 'monthly' ? 'Monthly' : 'Weekly');
+        return `<span class="badge badge-cadence-${esc(f)}">${label}</span>`;
+    }
+
+    function shortDate(iso) {
+        if (!iso) return '—';
+        return String(iso).replace('T', ' ').replace('Z', '');
+    }
+
+    // ==================== OVERVIEW ====================
+    async function loadOverview() {
+        try {
+            const data = await api('/api/admin/overview');
+            state.overview = data;
+            state.productCatalog = data.product_catalog || [];
+
+            const s = data.stats.subscribers;
+            const w = data.stats.webhooks;
+            const a = data.stats.sent_alerts;
+            const sys = data.system;
+
+            document.getElementById('kpiSubsTotal').textContent = s.total;
+            document.getElementById('kpiSubsVerified').textContent = `${s.verified} verified`;
+            document.getElementById('kpiSubsUnverified').textContent = s.unverified ? `· ${s.unverified} pending` : '';
+            document.getElementById('navSubCount').textContent = s.total;
+            document.getElementById('navWhCount').textContent = w.total;
+
+            const freq = s.by_frequency || {};
+            document.getElementById('kpiCadencePills').innerHTML =
+                `<span class="badge badge-cadence-weekly">Weekly: ${freq.weekly || 0}</span>` +
+                `<span class="badge badge-cadence-daily">Daily: ${freq.daily || 0}</span>` +
+                `<span class="badge badge-cadence-monthly">Monthly: ${freq.monthly || 0}</span>`;
+
+            document.getElementById('kpiWhTotal').textContent = w.total;
+            const bt = w.by_type || {};
+            document.getElementById('kpiWhBreakdown').textContent =
+                `Slack ${bt.slack || 0} · Teams ${bt.teams || 0} · Discord ${bt.discord || 0}`;
+
+            document.getElementById('kpiAlertsTotal').textContent = a.email_total + a.webhook_total;
+            document.getElementById('kpiAlertsRecent').textContent =
+                `Email: ${a.email_7d} (7d) / ${a.email_30d} (30d) · Webhooks: ${a.webhook_7d} (7d)`;
+
+            document.getElementById('kpiAdminBatches').textContent = data.stats.admin_emails_sent_batches;
+            document.getElementById('kpiServerUtc').textContent = sys.server_utc;
+
+            const badge = (ok, yesText = 'Configured', noText = 'Not set') =>
+                ok ? `<span class="badge text-bg-success">${esc(yesText)}</span>` : `<span class="badge text-bg-warning">${esc(noText)}</span>`;
+
+            const llmChain = (sys.llm && sys.llm.configured && sys.llm.configured.length)
+                ? sys.llm.configured.join(' → ')
+                : 'None configured';
+
+            document.getElementById('systemHealthBody').innerHTML = `
+                <tr><td class="text-secondary">Database Store</td><td class="text-end">${badge(sys.store_backend === 'turso', 'Turso HTTPS', 'Local SQLite')}</td></tr>
+                <tr><td class="text-secondary">Resend Email</td><td class="text-end">${badge(sys.email_configured, 'Active', 'Disabled')} <span class="mono-sm text-secondary ms-1">${esc(sys.email_from)}</span></td></tr>
+                <tr><td class="text-secondary">Cron Dispatch Secret</td><td class="text-end">${badge(sys.dispatch_secret_configured)}</td></tr>
+                <tr><td class="text-secondary">Admin Auth Methods</td><td class="text-end">
+                    ${sys.password_auth_enabled ? '<span class="badge text-bg-primary me-1">Password</span>' : ''}
+                    ${sys.magic_link_auth_enabled ? '<span class="badge text-bg-info">Magic Link</span>' : ''}
+                </td></tr>
+                <tr><td class="text-secondary">AI Advisor LLM Chain</td><td class="text-end mono-sm">${esc(llmChain)}</td></tr>
+            `;
+
+            const c = sys.cache || {};
+            const ageStr = c.age_seconds != null ? `${Math.round(c.age_seconds)}s ago (TTL ${Math.round(c.ttl_seconds)}s)` : 'Not populated yet';
+            document.getElementById('cacheStatusText').innerHTML =
+                `<strong>${c.cached_products || 0}</strong> tracked Red Hat products cached · Last refreshed: <strong>${esc(ageStr)}</strong>`;
+
+            populateProductDropdowns();
+        } catch (err) {
+            toast(`Failed to load overview: ${err.message}`, 'danger');
+        }
+    }
+
+    function populateProductDropdowns() {
+        const optsHtml = state.productCatalog
+            .map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`)
+            .join('');
+        ['subWatchProdSelect', 'whWatchProdSelect', 'emailProductFilter'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = optsHtml;
+        });
+        updateVersionSelect('subWatchProdSelect', 'subWatchVerSelect');
+        updateVersionSelect('whWatchProdSelect', 'whWatchVerSelect');
+        updateProductRecipientHint();
+    }
+
+    function updateVersionSelect(prodSelectId, verSelectId) {
+        const prodName = document.getElementById(prodSelectId).value;
+        const verEl = document.getElementById(verSelectId);
+        const entry = state.productCatalog.find(p => p.name === prodName);
+        const versions = entry ? entry.versions : [];
+        verEl.innerHTML = `<option value="*">All versions</option>` +
+            versions.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    }
+
+    document.getElementById('subWatchProdSelect').addEventListener('change', () => updateVersionSelect('subWatchProdSelect', 'subWatchVerSelect'));
+    document.getElementById('whWatchProdSelect').addEventListener('change', () => updateVersionSelect('whWatchProdSelect', 'whWatchVerSelect'));
+
+    document.getElementById('btnRefreshOverview').addEventListener('click', loadOverview);
+    document.getElementById('btnForceCacheRefresh').addEventListener('click', async () => {
+        const btn = document.getElementById('btnForceCacheRefresh');
+        btn.disabled = true;
+        try {
+            const res = await api('/api/admin/cache/refresh', { method: 'POST' });
+            toast(`Refreshed ${res.products_count} Red Hat products (${res.versions_count} versions).`);
+            await loadOverview();
+        } catch (err) {
+            toast(`Cache refresh failed: ${err.message}`, 'danger');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    // ==================== SUBSCRIBERS ====================
+    async function loadSubscribers() {
+        try {
+            const data = await api('/api/admin/subscribers');
+            state.subscribers = data.subscribers || [];
+            document.getElementById('navSubCount').textContent = state.subscribers.length;
+            renderSubscribersTable();
+            renderEmailSubscriberChecklist();
+            updateProductRecipientHint();
+        } catch (err) {
+            toast(`Failed to load subscribers: ${err.message}`, 'danger');
+        }
+    }
+
+    function renderSubscribersTable() {
+        const q = (document.getElementById('subSearch').value || '').trim().toLowerCase();
+        const stFilter = document.getElementById('subStatusFilter').value;
+        const frFilter = document.getElementById('subFreqFilter').value;
+
+        const filtered = state.subscribers.filter(s => {
+            if (stFilter === 'verified' && !s.verified) return false;
+            if (stFilter === 'unverified' && s.verified) return false;
+            if (frFilter !== 'all' && s.frequency !== frFilter) return false;
+            if (q && !s.email.toLowerCase().includes(q) && !s.items_summary.toLowerCase().includes(q)) return false;
+            return true;
+        });
+
+        const tbody = document.getElementById('subscribersTableBody');
+        if (!filtered.length) {
+            tbody.innerHTML = `<tr><td colspan="8" class="text-center text-secondary py-4">No matching subscribers.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = filtered.map(s => `
+            <tr>
+                <td class="fw-semibold">${esc(s.email)}</td>
+                <td>${s.verified
+                    ? '<span class="badge text-bg-success">Verified</span>'
+                    : '<span class="badge text-bg-warning">Pending</span>'}</td>
+                <td>${cadenceBadge(s.frequency)}</td>
+                <td style="max-width:260px;"><span class="text-light">${esc(s.items_summary)}</span></td>
+                <td class="mono-sm text-secondary">${esc((s.thresholds || []).join('d, '))}d</td>
+                <td><span class="badge text-bg-secondary">${s.sent_alerts_count}</span></td>
+                <td class="mono-sm text-secondary">${esc(shortDate(s.created_at).slice(0, 10))}</td>
+                <td class="text-end text-nowrap">
+                    <button class="btn btn-outline-light btn-sm py-0 px-2" title="Edit subscriber" data-action="edit-sub" data-id="${esc(s.id)}"><i class="bi bi-pencil"></i></button>
+                    <button class="btn btn-outline-info btn-sm py-0 px-2" title="Send direct email" data-action="email-sub" data-email="${esc(s.email)}"><i class="bi bi-envelope"></i></button>
+                    <button class="btn btn-outline-warning btn-sm py-0 px-2" title="Send test digest preview" data-action="test-digest" data-id="${esc(s.id)}"><i class="bi bi-flask"></i></button>
+                    ${!s.verified ? `<button class="btn btn-outline-success btn-sm py-0 px-2" title="Resend verification email" data-action="resend-verify" data-id="${esc(s.id)}"><i class="bi bi-patch-check"></i></button>` : ''}
+                    <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Copy Manage Preferences link" data-action="copy-manage" data-url="${esc(s.manage_url)}"><i class="bi bi-link-45deg"></i></button>
+                    <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Reset sent-alert history" data-action="clear-sub-hist" data-id="${esc(s.id)}"><i class="bi bi-eraser"></i></button>
+                    <button class="btn btn-outline-danger btn-sm py-0 px-2" title="Delete subscriber" data-action="del-sub" data-id="${esc(s.id)}"><i class="bi bi-trash"></i></button>
+                </td>
+            </tr>
+        `).join('');
+    }
+
+    ['subSearch', 'subStatusFilter', 'subFreqFilter'].forEach(id => {
+        document.getElementById(id).addEventListener('input', renderSubscribersTable);
+        document.getElementById(id).addEventListener('change', renderSubscribersTable);
+    });
+    document.getElementById('btnReloadSubs').addEventListener('click', loadSubscribers);
+
+    function renderWatchChips(containerId, itemsArr) {
+        const box = document.getElementById(containerId);
+        if (!itemsArr.length) {
+            box.innerHTML = `<span class="text-secondary small fst-italic">Watching all tracked Red Hat products</span>`;
+            return;
+        }
+        box.innerHTML = itemsArr.map((it, idx) => `
+            <span class="watch-chip">
+                ${esc(it.product)}${it.version && it.version !== '*' ? ' ' + esc(it.version) : ' (all)'}
+                <button type="button" data-remove-idx="${idx}" aria-label="Remove">&times;</button>
+            </span>
+        `).join('');
+        box.querySelectorAll('button[data-remove-idx]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                itemsArr.splice(parseInt(btn.dataset.removeIdx, 10), 1);
+                renderWatchChips(containerId, itemsArr);
+            });
+        });
+    }
+
+    document.getElementById('btnSubAddWatch').addEventListener('click', () => {
+        const product = document.getElementById('subWatchProdSelect').value;
+        const version = document.getElementById('subWatchVerSelect').value || '*';
+        if (!product) return;
+        if (!state.subModalItems.some(i => i.product === product && i.version === version)) {
+            state.subModalItems.push({ product, version });
+            renderWatchChips('subWatchChips', state.subModalItems);
+        }
+    });
+
+    function openSubscriberModal(sub = null) {
+        document.getElementById('subModalId').value = sub ? sub.id : '';
+        document.getElementById('subModalTitle').textContent = sub ? `Edit Subscriber — ${sub.email}` : 'Add Subscriber';
+        const emailEl = document.getElementById('subModalEmail');
+        emailEl.value = sub ? sub.email : '';
+        emailEl.disabled = Boolean(sub);
+
+        const freq = sub ? sub.frequency : 'weekly';
+        document.querySelector(`input[name="subModalFreq"][value="${freq}"]`).checked = true;
+
+        const thrs = sub ? (sub.thresholds || [120, 90, 60, 30]) : [120, 90, 60, 30];
+        document.querySelectorAll('.sub-thr-cb').forEach(cb => {
+            cb.checked = thrs.includes(parseInt(cb.value, 10));
+        });
+
+        state.subModalItems = sub ? (sub.items || []).map(x => ({ product: x.product, version: x.version || '*' })) : [];
+        renderWatchChips('subWatchChips', state.subModalItems);
+
+        document.getElementById('subModalVerified').checked = sub ? Boolean(sub.verified) : true;
+        document.getElementById('subModalSendVerifyWrap').classList.toggle('d-none', Boolean(sub));
+        document.getElementById('subModalSendVerify').checked = false;
+
+        subModal.show();
+    }
+
+    document.getElementById('btnOpenAddSub').addEventListener('click', () => openSubscriberModal(null));
+
+    document.getElementById('btnSaveSubscriber').addEventListener('click', async () => {
+        const subId = document.getElementById('subModalId').value;
+        const email = document.getElementById('subModalEmail').value.trim();
+        const frequency = document.querySelector('input[name="subModalFreq"]:checked').value;
+        const thresholds = Array.from(document.querySelectorAll('.sub-thr-cb:checked')).map(c => parseInt(c.value, 10));
+        const verified = document.getElementById('subModalVerified').checked;
+        const send_verification = document.getElementById('subModalSendVerify').checked;
+
+        if (!thresholds.length) {
+            toast('Select at least one reminder threshold.', 'warning');
+            return;
+        }
+        const btn = document.getElementById('btnSaveSubscriber');
+        btn.disabled = true;
+        try {
+            if (subId) {
+                await api(`/api/admin/subscribers/${encodeURIComponent(subId)}`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ items: state.subModalItems, thresholds, frequency, verified }),
+                });
+                toast('Subscriber updated.');
+            } else {
+                if (!email) {
+                    toast('Email address is required.', 'warning');
+                    btn.disabled = false;
+                    return;
+                }
+                const res = await api('/api/admin/subscribers', {
+                    method: 'POST',
+                    body: JSON.stringify({ email, items: state.subModalItems, thresholds, frequency, verified, send_verification }),
+                });
+                toast(`Subscriber ${res.status}${res.verification_sent ? ' (verification email sent)' : ''}.`);
+            }
+            subModal.hide();
+            await Promise.all([loadSubscribers(), loadOverview()]);
+        } catch (err) {
+            toast(`Save failed: ${err.message}`, 'danger');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('subscribersTableBody').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        const id = btn.dataset.id;
+        const sub = state.subscribers.find(s => s.id === id);
+
+        if (action === 'edit-sub' && sub) {
+            openSubscriberModal(sub);
+        } else if (action === 'email-sub') {
+            document.getElementById('modeDirect').checked = true;
+            syncEmailModeUI();
+            document.getElementById('directEmailsInput').value = btn.dataset.email;
+            bootstrap.Tab.getOrCreateInstance(document.getElementById('tab-email-btn')).show();
+            document.getElementById('emailSubjectInput').focus();
+        } else if (action === 'copy-manage') {
+            try {
+                await navigator.clipboard.writeText(btn.dataset.url);
+                toast('Manage Preferences URL copied to clipboard.');
+            } catch {
+                window.prompt('Manage Preferences URL:', btn.dataset.url);
+            }
+        } else if (action === 'resend-verify' && sub) {
+            btn.disabled = true;
+            try {
+                await api(`/api/admin/subscribers/${encodeURIComponent(id)}/resend-verify`, { method: 'POST' });
+                toast(`Verification email resent to ${sub.email}.`);
+            } catch (err) {
+                toast(`Failed: ${err.message}`, 'danger');
+            } finally {
+                btn.disabled = false;
+            }
+        } else if (action === 'test-digest' && sub) {
+            if (!confirm(`Send a [TEST] lifecycle digest email to ${sub.email}?`)) return;
+            btn.disabled = true;
+            try {
+                const res = await api(`/api/admin/subscribers/${encodeURIComponent(id)}/send-test-digest`, { method: 'POST' });
+                toast(`Sent [TEST] digest (${res.alerts_included} items) to ${res.email}.`);
+            } catch (err) {
+                toast(`Test digest failed: ${err.message}`, 'danger');
+            } finally {
+                btn.disabled = false;
+            }
+        } else if (action === 'clear-sub-hist' && sub) {
+            if (!confirm(`Clear sent-alert history for ${sub.email}? They will re-receive alerts on the next due dispatch.`)) return;
+            try {
+                const res = await api(`/api/admin/subscribers/${encodeURIComponent(id)}/clear-history`, { method: 'POST' });
+                toast(`Cleared ${res.deleted_count} sent alert record(s) for ${sub.email}.`);
+                await Promise.all([loadSubscribers(), loadHistory()]);
+            } catch (err) {
+                toast(`Failed: ${err.message}`, 'danger');
+            }
+        } else if (action === 'del-sub' && sub) {
+            if (!confirm(`Permanently delete subscriber ${sub.email} and their alert history?`)) return;
+            try {
+                await api(`/api/admin/subscribers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                toast(`Deleted ${sub.email}.`);
+                await Promise.all([loadSubscribers(), loadOverview()]);
+            } catch (err) {
+                toast(`Delete failed: ${err.message}`, 'danger');
+            }
+        }
+    });
+
+    // ==================== SEND EMAIL COMPOSER ====================
+    function syncEmailModeUI() {
+        const mode = document.querySelector('input[name="emailMode"]:checked').value;
+        document.getElementById('targetDirectWrap').classList.toggle('d-none', mode !== 'direct');
+        document.getElementById('targetSelectedWrap').classList.toggle('d-none', mode !== 'selected');
+        document.getElementById('targetAllVerifiedWrap').classList.toggle('d-none', mode !== 'all_verified');
+        document.getElementById('targetProductWrap').classList.toggle('d-none', mode !== 'product');
+        document.getElementById('allVerifiedRecipientCount').textContent = state.subscribers.filter(s => s.verified).length;
+        updateProductRecipientHint();
+    }
+
+    document.querySelectorAll('input[name="emailMode"]').forEach(r => r.addEventListener('change', syncEmailModeUI));
+
+    function renderEmailSubscriberChecklist() {
+        const box = document.getElementById('emailSubChecklist');
+        if (!state.subscribers.length) {
+            box.innerHTML = `<div class="text-secondary small p-2">No subscribers yet.</div>`;
+            return;
+        }
+        box.innerHTML = state.subscribers.map(s => `
+            <label class="d-flex align-items-center justify-content-between py-1 px-2 rounded small" style="cursor:pointer;">
+                <span>
+                    <input type="checkbox" class="form-check-input me-2 email-sub-cb" value="${esc(s.id)}" data-verified="${s.verified ? '1' : '0'}">
+                    ${esc(s.email)}
+                </span>
+                <span>${s.verified ? '<span class="badge text-bg-success">Verified</span>' : '<span class="badge text-bg-warning">Pending</span>'}</span>
+            </label>
+        `).join('');
+        box.querySelectorAll('.email-sub-cb').forEach(cb => cb.addEventListener('change', updateSelectedSubCount));
+        updateSelectedSubCount();
+    }
+
+    function updateSelectedSubCount() {
+        document.getElementById('selectedSubCount').textContent = document.querySelectorAll('.email-sub-cb:checked').length;
+    }
+
+    document.getElementById('btnSelectAllVerified').addEventListener('click', () => {
+        document.querySelectorAll('.email-sub-cb').forEach(cb => { cb.checked = cb.dataset.verified === '1'; });
+        updateSelectedSubCount();
+    });
+    document.getElementById('btnClearSelectedSubs').addEventListener('click', () => {
+        document.querySelectorAll('.email-sub-cb').forEach(cb => { cb.checked = false; });
+        updateSelectedSubCount();
+    });
+
+    function updateProductRecipientHint() {
+        const prod = document.getElementById('emailProductFilter').value;
+        const count = state.subscribers.filter(s => s.verified && (!s.items.length || s.items.some(i => i.product === prod))).length;
+        document.getElementById('productRecipientHint').textContent = `${count} verified subscriber(s) match "${prod || '—'}".`;
+    }
+    document.getElementById('emailProductFilter').addEventListener('change', updateProductRecipientHint);
+
+    async function refreshEmailPreview() {
+        const subject = document.getElementById('emailSubjectInput').value.trim() || 'Preview Subject';
+        const body = document.getElementById('emailBodyInput').value || 'Type a message on the left to see the live Red Hat branded HTML preview.';
+        const cta_label = document.getElementById('emailCtaLabel').value.trim();
+        const cta_url = document.getElementById('emailCtaUrl').value.trim();
+        try {
+            const res = await api('/api/admin/emails/preview', {
+                method: 'POST',
+                body: JSON.stringify({ subject, body, cta_label, cta_url }),
+            });
+            document.getElementById('emailPreviewFrame').srcdoc = res.html;
+        } catch (err) {
+            toast(`Preview failed: ${err.message}`, 'danger');
+        }
+    }
+
+    document.getElementById('btnPreviewEmail').addEventListener('click', refreshEmailPreview);
+
+    document.getElementById('btnSendTestEmail').addEventListener('click', async () => {
+        const subject = document.getElementById('emailSubjectInput').value.trim();
+        const body = document.getElementById('emailBodyInput').value.trim();
+        if (!subject || !body) {
+            toast('Enter both a subject and message body first.', 'warning');
+            return;
+        }
+        let testEmail = state.adminEmailHint;
+        if (!testEmail) {
+            testEmail = window.prompt('Enter your email address for the [TEST] preview:');
+            if (!testEmail) return;
+        }
+        const btn = document.getElementById('btnSendTestEmail');
+        btn.disabled = true;
+        try {
+            const res = await api('/api/admin/emails/send', {
+                method: 'POST',
+                body: JSON.stringify({
+                    mode: 'test_self',
+                    subject,
+                    body,
+                    cta_label: document.getElementById('emailCtaLabel').value.trim(),
+                    cta_url: document.getElementById('emailCtaUrl').value.trim(),
+                    test_email: testEmail.trim(),
+                }),
+            });
+            toast(`Test email sent to ${testEmail} (${res.sent_count}/${res.recipient_count}).`);
+            await loadAdminEmailLog();
+        } catch (err) {
+            toast(`Test send failed: ${err.message}`, 'danger');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('btnSendCustomEmail').addEventListener('click', async () => {
+        const mode = document.querySelector('input[name="emailMode"]:checked').value;
+        const subject = document.getElementById('emailSubjectInput').value.trim();
+        const body = document.getElementById('emailBodyInput').value.trim();
+        const cta_label = document.getElementById('emailCtaLabel').value.trim();
+        const cta_url = document.getElementById('emailCtaUrl').value.trim();
+        const direct_emails = document.getElementById('directEmailsInput').value;
+        const subscriber_ids = Array.from(document.querySelectorAll('.email-sub-cb:checked')).map(c => c.value);
+        const product_filter = document.getElementById('emailProductFilter').value;
+
+        if (!subject || !body) {
+            toast('Subject and message body are required.', 'warning');
+            return;
+        }
+
+        let summary = '';
+        if (mode === 'direct') summary = `specific email address(es): ${direct_emails.trim()}`;
+        else if (mode === 'selected') summary = `${subscriber_ids.length} selected subscriber(s)`;
+        else if (mode === 'all_verified') summary = `ALL ${state.subscribers.filter(s => s.verified).length} verified subscriber(s)`;
+        else if (mode === 'product') summary = `verified subscribers watching ${product_filter}`;
+
+        if (!confirm(`Send email "${subject}" to ${summary}?`)) return;
+
+        const btn = document.getElementById('btnSendCustomEmail');
+        btn.disabled = true;
+        try {
+            const res = await api('/api/admin/emails/send', {
+                method: 'POST',
+                body: JSON.stringify({
+                    mode, subject, body, cta_label, cta_url,
+                    direct_emails, subscriber_ids, product_filter,
+                }),
+            });
+            if (res.failed_count > 0) {
+                toast(`Sent ${res.sent_count}/${res.recipient_count} (${res.failed_count} failed).`, 'warning');
+            } else {
+                toast(`Email sent to ${res.sent_count} recipient(s).`);
+            }
+            await Promise.all([loadAdminEmailLog(), loadOverview()]);
+        } catch (err) {
+            toast(`Send failed: ${err.message}`, 'danger');
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    async function loadAdminEmailLog() {
+        try {
+            const data = await api('/api/admin/emails/log?limit=50');
+            const logs = data.logs || [];
+            const tbody = document.getElementById('adminEmailLogBody');
+            if (!logs.length) {
+                tbody.innerHTML = `<tr><td colspan="5" class="text-center text-secondary py-3">No admin emails sent yet.</td></tr>`;
+                return;
+            }
+            tbody.innerHTML = logs.map(l => `
+                <tr>
+                    <td class="mono-sm text-secondary text-nowrap">${esc(shortDate(l.created_at))}</td>
+                    <td><span class="badge text-bg-secondary">${esc(l.target_mode)}</span></td>
+                    <td class="fw-semibold">${esc(l.subject)}</td>
+                    <td class="small text-secondary" style="max-width:300px;" title="${esc((l.recipients || []).join(', '))}">
+                        ${esc((l.recipients || []).slice(0, 3).join(', '))}${l.recipient_count > 3 ? ` +${l.recipient_count - 3} more` : ''}
+                    </td>
+                    <td class="text-nowrap">
+                        <span class="badge text-bg-success">${l.sent_count} sent</span>
+                        ${l.failed_count ? `<span class="badge text-bg-danger ms-1">${l.failed_count} failed</span>` : ''}
+                    </td>
+                </tr>
+            `).join('');
+        } catch (err) {
+            toast(`Failed loading email log: ${err.message}`, 'danger');
+        }
+    }
+    document.getElementById('btnReloadEmailLog').addEventListener('click', loadAdminEmailLog);
+
+    // ==================== DISPATCH & HISTORY ====================
+    function isoDateUTC(d) {
+        return d.toISOString().slice(0, 10);
+    }
+    function setSimToday() {
+        document.getElementById('simDateInput').value = isoDateUTC(new Date());
+    }
+    setSimToday();
+
+    document.getElementById('btnSimToday').addEventListener('click', setSimToday);
+    document.getElementById('btnSimNextMon').addEventListener('click', () => {
+        const d = new Date();
+        const day = d.getUTCDay(); // 0=Sun, 1=Mon
+        const diff = (8 - day) % 7 || 7;
+        d.setUTCDate(d.getUTCDate() + diff);
+        document.getElementById('simDateInput').value = isoDateUTC(d);
+    });
+    document.getElementById('btnSimFirstMonth').addEventListener('click', () => {
+        const now = new Date();
+        const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+        document.getElementById('simDateInput').value = isoDateUTC(next);
+    });
+
+    document.getElementById('btnRunDryRun').addEventListener('click', async () => {
+        const simDate = document.getElementById('simDateInput').value;
+        const force = document.getElementById('simForceCheck').checked;
+        const box = document.getElementById('dryRunResults');
+        box.innerHTML = `<div class="text-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Simulating dispatch...</div>`;
+        try {
+            const params = new URLSearchParams();
+            if (simDate) params.set('sim_date', simDate);
+            if (force) params.set('force', 'true');
+            const res = await api(`/api/admin/dispatch/preview?${params.toString()}`);
+
+            const emailRows = (res.emails || []).map(e => `
+                <tr>
+                    <td class="fw-semibold">${esc(e.email)}</td>
+                    <td>${cadenceBadge(e.frequency)}</td>
+                    <td>${e.would_send
+                        ? `<span class="badge text-bg-success">Would send (${e.due_count})</span>`
+                        : (!e.cadence_due
+                            ? '<span class="badge text-bg-secondary">Skipped (cadence)</span>'
+                            : '<span class="badge text-bg-dark">0 new alerts</span>')}</td>
+                    <td class="small text-secondary">${e.alerts.slice(0, 4).map(a => `${esc(a.product)} ${esc(a.version)} (${a.days_remaining <= 0 ? 'EOL' : a.days_remaining + 'd'})`).join(', ') || '—'}${e.due_count > 4 ? ` +${e.due_count - 4} more` : ''}</td>
+                </tr>
+            `).join('');
+
+            const whRows = (res.webhooks || []).map(w => `
+                <tr>
+                    <td class="fw-semibold">[${esc(w.channel_type.toUpperCase())}] ${esc(w.label)}</td>
+                    <td>${cadenceBadge(w.frequency)}</td>
+                    <td>${w.would_send
+                        ? `<span class="badge text-bg-success">Would send (${w.due_count})</span>`
+                        : (!w.cadence_due
+                            ? '<span class="badge text-bg-secondary">Skipped (cadence)</span>'
+                            : '<span class="badge text-bg-dark">0 new alerts</span>')}</td>
+                    <td class="small text-secondary">${w.alerts.slice(0, 4).map(a => `${esc(a.product)} ${esc(a.version)} (${a.days_remaining <= 0 ? 'EOL' : a.days_remaining + 'd'})`).join(', ') || '—'}</td>
+                </tr>
+            `).join('');
+
+            box.innerHTML = `
+                <div class="alert alert-secondary py-2 px-3 small mb-2">
+                    Simulated <strong>${esc(res.date)} (${esc(res.weekday)})</strong>${res.force ? ' <strong>[FORCE]</strong>' : ''}:
+                    <strong>${res.emails_would_send}</strong> email(s) &amp; <strong>${res.webhooks_would_send}</strong> webhook(s) would send
+                    (cadence skipped: ${res.emails_skipped_cadence} email, ${res.webhooks_skipped_cadence} webhook).
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-admin mb-0">
+                        <thead><tr><th>Recipient</th><th>Cadence</th><th>Outcome</th><th>Due Milestones</th></tr></thead>
+                        <tbody>${emailRows}${whRows || (!emailRows ? '<tr><td colspan="4" class="text-center text-secondary">No verified subscribers or webhooks.</td></tr>' : '')}</tbody>
+                    </table>
+                </div>
+            `;
+        } catch (err) {
+            box.innerHTML = `<div class="alert alert-danger py-2 small">${esc(err.message)}</div>`;
+        }
+    });
+
+    async function triggerLiveDispatch(force) {
+        const msg = force
+            ? 'Run LIVE dispatch with FORCE=TRUE? This ignores Weekly/Monthly cadence and immediately emails/posts to all subscribers with newly crossed thresholds.'
+            : 'Run LIVE dispatch now (respecting Daily/Weekly/Monthly cadence)?';
+        if (!confirm(msg)) return;
+        const out = document.getElementById('liveDispatchOutput');
+        out.classList.remove('d-none');
+        out.textContent = 'Running dispatch...';
+        try {
+            const res = await api(`/api/admin/dispatch/run?force=${force ? 'true' : 'false'}`, { method: 'POST' });
+            out.textContent = JSON.stringify(res, null, 2);
+            toast(`Dispatch complete: ${res.emails_sent} email(s), ${res.webhooks_sent} webhook(s) sent.`);
+            await Promise.all([loadOverview(), loadSubscribers(), loadHistory()]);
+        } catch (err) {
+            out.textContent = `Error: ${err.message}`;
+            toast(`Dispatch failed: ${err.message}`, 'danger');
+        }
+    }
+    document.getElementById('btnLiveDispatchNormal').addEventListener('click', () => triggerLiveDispatch(false));
+    document.getElementById('btnLiveDispatchForce').addEventListener('click', () => triggerLiveDispatch(true));
+
+    async function loadHistory() {
+        try {
+            state.history = await api('/api/admin/alerts/history?limit=150');
+            renderHistoryTable();
+        } catch (err) {
+            toast(`Failed loading alert history: ${err.message}`, 'danger');
+        }
+    }
+
+    function renderHistoryTable() {
+        const q = (document.getElementById('histSearch').value || '').trim().toLowerCase();
+        const tbody = document.getElementById('alertHistoryBody');
+        const isEmail = state.historyTab === 'email';
+        const rows = isEmail ? (state.history.email_alerts || []) : (state.history.webhook_alerts || []);
+        const filtered = rows.filter(r => {
+            const recip = isEmail ? r.email : `[${r.channel_type}] ${r.label}`;
+            return !q || recip.toLowerCase().includes(q) || r.product.toLowerCase().includes(q) || r.version.toLowerCase().includes(q);
+        });
+
+        if (!filtered.length) {
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-secondary py-3">No sent alert records.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = filtered.map(r => {
+            const recip = isEmail ? r.email : `[${r.channel_type.toUpperCase()}] ${r.label || r.webhook_id.slice(0, 8)}`;
+            const targetId = isEmail ? r.subscriber_id : r.webhook_id;
+            return `
+                <tr>
+                    <td class="fw-semibold">${esc(recip)}</td>
+                    <td>${esc(r.product)}</td>
+                    <td class="mono-sm">${esc(r.version)}</td>
+                    <td><span class="badge text-bg-secondary">${r.threshold_days <= 0 ? 'EOL' : r.threshold_days + 'd'}</span></td>
+                    <td class="mono-sm">${esc(r.target_date)}</td>
+                    <td class="mono-sm text-secondary">${esc(shortDate(r.sent_at))}</td>
+                    <td class="text-end">
+                        <button class="btn btn-outline-danger btn-sm py-0 px-2" title="Delete deduplication row so alert can re-fire"
+                            data-del-hist="1" data-kind="${isEmail ? 'email' : 'webhook'}"
+                            data-tid="${esc(targetId)}" data-prod="${esc(r.product)}"
+                            data-ver="${esc(r.version)}" data-thr="${r.threshold_days}" data-date="${esc(r.target_date)}">
+                            <i class="bi bi-x-lg"></i>
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    document.getElementById('btnHistEmail').addEventListener('click', () => {
+        state.historyTab = 'email';
+        document.getElementById('btnHistEmail').className = 'btn btn-danger';
+        document.getElementById('btnHistWebhook').className = 'btn btn-outline-secondary';
+        renderHistoryTable();
+    });
+    document.getElementById('btnHistWebhook').addEventListener('click', () => {
+        state.historyTab = 'webhook';
+        document.getElementById('btnHistWebhook').className = 'btn btn-danger';
+        document.getElementById('btnHistEmail').className = 'btn btn-outline-secondary';
+        renderHistoryTable();
+    });
+    document.getElementById('histSearch').addEventListener('input', renderHistoryTable);
+    document.getElementById('btnReloadHistory').addEventListener('click', loadHistory);
+
+    document.getElementById('alertHistoryBody').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-del-hist]');
+        if (!btn) return;
+        const kind = btn.dataset.kind;
+        try {
+            await api(`/api/admin/alerts/history/${kind}`, {
+                method: 'DELETE',
+                body: JSON.stringify({
+                    target_id: btn.dataset.tid,
+                    product: btn.dataset.prod,
+                    version: btn.dataset.ver,
+                    threshold_days: parseInt(btn.dataset.thr, 10),
+                    target_date: btn.dataset.date,
+                }),
+            });
+            toast('Sent-alert record removed.');
+            await loadHistory();
+        } catch (err) {
+            toast(`Failed: ${err.message}`, 'danger');
+        }
+    });
+
+    // ==================== WEBHOOKS ====================
+    async function loadWebhooks() {
+        try {
+            const data = await api('/api/admin/webhooks');
+            state.webhooks = data.webhooks || [];
+            document.getElementById('navWhCount').textContent = state.webhooks.length;
+            const tbody = document.getElementById('webhooksTableBody');
+            if (!state.webhooks.length) {
+                tbody.innerHTML = `<tr><td colspan="7" class="text-center text-secondary py-4">No webhooks registered yet.</td></tr>`;
+                return;
+            }
+            tbody.innerHTML = state.webhooks.map(w => `
+                <tr>
+                    <td><span class="badge text-bg-info text-uppercase">${esc(w.channel_type)}</span></td>
+                    <td>
+                        <div class="fw-semibold">${esc(w.label || '(No label)')}</div>
+                        <div class="mono-sm text-secondary">${esc(w.masked_url)}</div>
+                    </td>
+                    <td>${cadenceBadge(w.frequency)}</td>
+                    <td style="max-width:240px;">${esc(w.items_summary)}</td>
+                    <td class="mono-sm text-secondary">${esc((w.thresholds || []).join('d, '))}d</td>
+                    <td><span class="badge text-bg-secondary">${w.sent_alerts_count}</span></td>
+                    <td class="text-end text-nowrap">
+                        <button class="btn btn-outline-light btn-sm py-0 px-2" title="Edit webhook" data-wh-action="edit" data-id="${esc(w.id)}"><i class="bi bi-pencil"></i></button>
+                        <button class="btn btn-outline-warning btn-sm py-0 px-2" title="Send test message" data-wh-action="test" data-id="${esc(w.id)}"><i class="bi bi-send"></i></button>
+                        <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Copy Manage link" data-wh-action="copy" data-url="${esc(w.manage_url)}"><i class="bi bi-link-45deg"></i></button>
+                        <button class="btn btn-outline-secondary btn-sm py-0 px-2" title="Clear sent history" data-wh-action="clear" data-id="${esc(w.id)}"><i class="bi bi-eraser"></i></button>
+                        <button class="btn btn-outline-danger btn-sm py-0 px-2" title="Delete webhook" data-wh-action="del" data-id="${esc(w.id)}"><i class="bi bi-trash"></i></button>
+                    </td>
+                </tr>
+            `).join('');
+        } catch (err) {
+            toast(`Failed loading webhooks: ${err.message}`, 'danger');
+        }
+    }
+    document.getElementById('btnReloadWebhooks').addEventListener('click', loadWebhooks);
+
+    document.getElementById('btnWhAddWatch').addEventListener('click', () => {
+        const product = document.getElementById('whWatchProdSelect').value;
+        const version = document.getElementById('whWatchVerSelect').value || '*';
+        if (!product) return;
+        if (!state.whModalItems.some(i => i.product === product && i.version === version)) {
+            state.whModalItems.push({ product, version });
+            renderWatchChips('whWatchChips', state.whModalItems);
+        }
+    });
+
+    document.getElementById('webhooksTableBody').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-wh-action]');
+        if (!btn) return;
+        const action = btn.dataset.whAction;
+        const id = btn.dataset.id;
+        const wh = state.webhooks.find(w => w.id === id);
+
+        if (action === 'edit' && wh) {
+            document.getElementById('whModalId').value = wh.id;
+            document.getElementById('whModalLabel').value = wh.label || '';
+            document.querySelector(`input[name="whModalFreq"][value="${wh.frequency || 'weekly'}"]`).checked = true;
+            document.querySelectorAll('.wh-thr-cb').forEach(cb => {
+                cb.checked = (wh.thresholds || [120, 90, 60, 30]).includes(parseInt(cb.value, 10));
+            });
+            state.whModalItems = (wh.items || []).map(x => ({ product: x.product, version: x.version || '*' }));
+            renderWatchChips('whWatchChips', state.whModalItems);
+            whModal.show();
+        } else if (action === 'test' && wh) {
+            btn.disabled = true;
+            try {
+                await api(`/api/admin/webhooks/${encodeURIComponent(id)}/test`, { method: 'POST' });
+                toast(`Test card sent to ${wh.channel_type.toUpperCase()} webhook.`);
+            } catch (err) {
+                toast(`Test failed: ${err.message}`, 'danger');
+            } finally {
+                btn.disabled = false;
+            }
+        } else if (action === 'copy') {
+            try {
+                await navigator.clipboard.writeText(btn.dataset.url);
+                toast('Webhook manage link copied.');
+            } catch {
+                window.prompt('Webhook manage link:', btn.dataset.url);
+            }
+        } else if (action === 'clear' && wh) {
+            if (!confirm('Clear sent-alert history for this webhook?')) return;
+            try {
+                const res = await api(`/api/admin/webhooks/${encodeURIComponent(id)}/clear-history`, { method: 'POST' });
+                toast(`Cleared ${res.deleted_count} sent webhook alert(s).`);
+                await Promise.all([loadWebhooks(), loadHistory()]);
+            } catch (err) {
+                toast(`Failed: ${err.message}`, 'danger');
+            }
+        } else if (action === 'del' && wh) {
+            if (!confirm(`Delete ${wh.channel_type.toUpperCase()} webhook "${wh.label || wh.masked_url}"?`)) return;
+            try {
+                await api(`/api/admin/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                toast('Webhook deleted.');
+                await Promise.all([loadWebhooks(), loadOverview()]);
+            } catch (err) {
+                toast(`Delete failed: ${err.message}`, 'danger');
+            }
+        }
+    });
+
+    document.getElementById('btnSaveWebhook').addEventListener('click', async () => {
+        const id = document.getElementById('whModalId').value;
+        const label = document.getElementById('whModalLabel').value.trim();
+        const frequency = document.querySelector('input[name="whModalFreq"]:checked').value;
+        const thresholds = Array.from(document.querySelectorAll('.wh-thr-cb:checked')).map(c => parseInt(c.value, 10));
+        if (!thresholds.length) {
+            toast('Select at least one reminder threshold.', 'warning');
+            return;
+        }
+        try {
+            await api(`/api/admin/webhooks/${encodeURIComponent(id)}`, {
+                method: 'PUT',
+                body: JSON.stringify({ label, items: state.whModalItems, thresholds, frequency }),
+            });
+            whModal.hide();
+            toast('Webhook updated.');
+            await loadWebhooks();
+        } catch (err) {
+            toast(`Update failed: ${err.message}`, 'danger');
+        }
+    });
+
+    // ==================== SIGN OUT & INITIAL LOAD ====================
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+        await fetch('/api/admin/logout', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
+        window.location.href = '/admin';
+    });
+
+    // Load initial data in parallel
+    Promise.all([loadOverview(), loadSubscribers(), loadWebhooks(), loadAdminEmailLog(), loadHistory()])
+        .then(() => refreshEmailPreview());
+})();
+</script>
+{% endif %}
+</body>
+</html>
