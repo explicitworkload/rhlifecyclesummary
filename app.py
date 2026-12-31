@@ -459,12 +459,16 @@ _log_llm_chain()
 LIFECYCLE_SYSTEM_PROMPT = """\
 You are the Red Hat Lifecycle Advisor. Today: {today}
 You ONLY answer questions about Red Hat product lifecycles, support phases, EOL dates, version compatibility, and upgrade planning. If a user asks about anything else (configuration, troubleshooting, installation, general IT advice), politely decline and redirect them to the appropriate Red Hat documentation or support channels. Do not provide step-by-step guides, tutorials, or advice outside of lifecycle topics.
-Only use tools when the user asks about a specific product lifecycle, support dates, or EOL status. For greetings or general questions, reply directly without tools.
-Use `lookup_lifecycle` for a specific product/version, `list_products` to find product names. Never guess dates.
+Only use tools when the user asks about a specific product lifecycle, support dates, EOL status, or version compatibility. For greetings or general questions, reply directly without tools.
+When calling a tool, invoke it directly without writing preamble text such as "I'll look that up" first.
+Use `lookup_lifecycle` for any specific product/version (including OpenShift compatibility questions for products like RHOAI, Quay, Keycloak, Data Grid, or Single Sign-On) and `list_products` to find product names. NEVER guess dates, version numbers, or compatibility lists from memory.
+When answering a compatibility question (e.g. which OpenShift/OCP versions work with RHOAI 3.6):
+1. ALWAYS call `lookup_lifecycle` for that product and version first, and report the exact `openshift_compatibility` (and `openshift_aligned_version`, if present) returned by the tool.
+2. If you recommend one of the compatible OpenShift versions or state any support end dates, ALWAYS call `lookup_lifecycle` on those specific `Red Hat OpenShift Container Platform` versions too — NEVER invent or guess dates or claim a version is in Full Support without checking it first.
+3. Only if `lookup_lifecycle` returns `openshift_compatibility: "N/A"` (for example, AAP on OpenShift where the lifecycle API does not publish a compatibility list), clearly state that the lifecycle API does not include a compatibility matrix for that product and direct the user to the official Red Hat compatibility matrix or release notes. Do NOT fabricate compatibility lists or dates from memory.
 When recommending a version: compare each version's Full Support End date against today ({today}). A version is in Full Support ONLY if its Full Support End date is IN THE FUTURE (after {today}). Recommend the latest version whose Full Support End is after today. NEVER recommend a version whose Full Support has already ended — even if it still has Maintenance or EUS remaining, it is too old for a new deployment.
-For cross-product compatibility questions (e.g. which OpenShift version supports which AAP version), answer to the best of your knowledge based on official Red Hat documentation. If you are not confident, clearly state that the user should verify against the official Red Hat compatibility matrix or the product's release notes.
 OpenShift operators (e.g. OpenShift Virtualization, OpenShift Serverless, OpenShift Service Mesh, OpenShift Logging, etc.) follow the lifecycle of the OpenShift Container Platform version they are installed on — they do NOT have independent lifecycles. If asked about an operator's EOL, look up the corresponding OpenShift Container Platform version instead. Do NOT fabricate separate lifecycle data for operators. When reporting "support remaining", base it on the last Maintenance Support phase end date — some products like AAP have multiple maintenance phases (Maintenance 1, Maintenance 2); use the final one as the included support end. EUS (Extended Update Support) is a separately purchased add-on and must always be flagged as such (e.g. "EUS is available as a paid add-on until YYYY-MM-DD"). Never combine Maintenance + EUS into a single "total support" figure without clearly noting EUS requires a separate subscription.
-Always include the specific version number in tables and recommendations (e.g. "AAP 2.7", "Quay 3.18", "Keycloak 26.6").
+Always include the specific version number in tables and recommendations (e.g. "AAP 2.7", "Quay 5.0", "Keycloak 26.6").
 When users ask about notifications, reminders, or alerts for EOL/support dates, always first recommend using the calendar export feature built into this dashboard — each product version row has a calendar icon that downloads an .ics file with reminder alerts at 120, 90, 60, and 30 days before expiry. Suggest this as the primary option before mentioning any other methods.
 State dates concretely. Flag EOL products for immediate upgrade. Flag products within 12 months of EOL as urgent.
 If a user asks about adding new products to the dashboard, direct them to open an issue or contribute at https://github.com/explicitworkload/rhlifecyclesummary.
@@ -478,22 +482,60 @@ The lookup_lifecycle tool returns pre-computed key_dates, status_summary, urgenc
 If asked "is my package up to date?" or "why is the version so old?": Red Hat backports security fixes into the shipped package version rather than rebasing to upstream — a version that looks old may carry all critical CVE fixes. Package format: `name-version-release.elX`; same version + higher release = fix applied.
 """
 
+PRODUCT_ALIASES = {
+    "rhel": "Red Hat Enterprise Linux",
+    "red hat enterprise linux": "Red Hat Enterprise Linux",
+    "ocp": "Red Hat OpenShift Container Platform",
+    "openshift": "Red Hat OpenShift Container Platform",
+    "openshift container platform": "Red Hat OpenShift Container Platform",
+    "rhoai": "Red Hat OpenShift AI Self-Managed",
+    "rhoai self-managed": "Red Hat OpenShift AI Self-Managed",
+    "openshift ai": "Red Hat OpenShift AI Self-Managed",
+    "red hat openshift ai": "Red Hat OpenShift AI Self-Managed",
+    "openshift ai self-managed": "Red Hat OpenShift AI Self-Managed",
+    "rhods": "Red Hat OpenShift AI Self-Managed",
+    "aap": "Red Hat Ansible Automation Platform",
+    "ansible": "Red Hat Ansible Automation Platform",
+    "ansible automation platform": "Red Hat Ansible Automation Platform",
+    "quay": "Red Hat Quay",
+    "keycloak": "Red Hat build of Keycloak",
+    "rhbk": "Red Hat build of Keycloak",
+    "sso": "Red Hat Single Sign-On",
+    "rh-sso": "Red Hat Single Sign-On",
+    "rhsso": "Red Hat Single Sign-On",
+    "eap": "Red Hat JBoss Enterprise Application Platform",
+    "jboss": "Red Hat JBoss Enterprise Application Platform",
+    "jboss eap": "Red Hat JBoss Enterprise Application Platform",
+    "data grid": "Red Hat Data Grid",
+    "rhdg": "Red Hat Data Grid",
+    "rhem": "Red Hat Edge Manager",
+    "edge manager": "Red Hat Edge Manager",
+    "microshift": "Red Hat build of MicroShift",
+    "osp": "Red Hat OpenStack Platform",
+    "rhosp": "Red Hat OpenStack Platform",
+    "openstack": "Red Hat OpenStack Platform",
+    "rhoso": "Red Hat OpenStack Services on OpenShift",
+    "openstack services on openshift": "Red Hat OpenStack Services on OpenShift",
+    "satellite": "Red Hat Satellite Server",
+    "red hat satellite": "Red Hat Satellite Server",
+}
+
 LIFECYCLE_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "lookup_lifecycle",
-            "description": "Look up lifecycle phases and support dates for a specific Red Hat product and version from the official Red Hat Product Life Cycles API. Returns phase dates (GA, Full Support, Maintenance, EUS, ELS, EOL), current status, and compatibility info.",
+            "description": "Look up lifecycle phases, support dates, and OpenShift compatibility (`openshift_compatibility`) for a specific Red Hat product and version from the official Red Hat Product Life Cycles API. Always call this for lifecycle, EOL, support date, and OpenShift compatibility questions.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "product_name": {
                         "type": "string",
-                        "description": "The exact Red Hat product name. Must match one of: 'Red Hat Enterprise Linux', 'Red Hat OpenShift Container Platform', 'Red Hat OpenShift AI Self-Managed', 'Red Hat Ansible Automation Platform', 'Red Hat Quay', 'Red Hat build of Keycloak', 'Red Hat Single Sign-On', 'Red Hat JBoss Enterprise Application Platform', 'Red Hat Data Grid', 'Red Hat Edge Manager', 'Red Hat build of MicroShift', 'Red Hat OpenStack Platform', 'Red Hat Satellite Server'. Use list_products if unsure."
+                        "description": "The exact Red Hat product name (e.g. 'Red Hat Enterprise Linux' for RHEL, 'Red Hat OpenShift Container Platform' for OCP, 'Red Hat OpenShift AI Self-Managed' for RHOAI, 'Red Hat Ansible Automation Platform' for AAP, 'Red Hat Quay', 'Red Hat build of Keycloak', 'Red Hat Single Sign-On', 'Red Hat JBoss Enterprise Application Platform', 'Red Hat Data Grid', 'Red Hat Edge Manager', 'Red Hat build of MicroShift', 'Red Hat OpenStack Platform', 'Red Hat OpenStack Services on OpenShift' for RHOSO, 'Red Hat Satellite Server'). Use list_products if unsure."
                     },
                     "version": {
                         "type": "string",
-                        "description": "The version number, e.g. '9', '4.14', '2.5'. Omit to get the latest version."
+                        "description": "The version number, e.g. '10', '4.22', '3.6', '2.7'. Omit to get the latest version."
                     }
                 },
                 "required": ["product_name"]
@@ -504,10 +546,15 @@ LIFECYCLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "list_products",
-            "description": "List all Red Hat products available in the lifecycle database with their version counts. Use when unsure of the exact product name.",
+            "description": "List Red Hat products available in the lifecycle database with their version counts. Optionally filter by a search query.",
             "parameters": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring to filter product names (e.g. 'openshift', 'ansible', 'rhel')."
+                    }
+                }
             }
         }
     }
@@ -590,12 +637,22 @@ def _enrich_lifecycle_result(result: dict) -> dict:
     return result
 
 
+def _resolve_product_alias(raw_name: str) -> str:
+    cleaned = (raw_name or "").strip()
+    return PRODUCT_ALIASES.get(cleaned.lower(), cleaned)
+
+
 async def execute_tool(tool_name: str, arguments: dict) -> str:
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             if tool_name == "lookup_lifecycle":
-                product_name = arguments.get("product_name", "")
+                raw_product_name = arguments.get("product_name", "")
+                product_name = _resolve_product_alias(raw_product_name)
+                if product_name != raw_product_name:
+                    logger.info(f"Alias resolved '{raw_product_name}' -> '{product_name}'")
                 version = arguments.get("version")
+                if isinstance(version, str):
+                    version = re.sub(r"^v(?=\d)", "", version.strip(), flags=re.IGNORECASE)
                 resp = await client.get(API_URL, params={"name": product_name})
                 if resp.status_code != 200:
                     return json.dumps({"error": f"API returned {resp.status_code}"})
@@ -605,10 +662,24 @@ async def execute_tool(tool_name: str, arguments: dict) -> str:
                     if all_resp.status_code == 200:
                         all_data = all_resp.json().get("data", [])
                         names_lower = {p["name"].lower(): p for p in all_data}
-                        matches = get_close_matches(product_name.lower(), names_lower.keys(), n=3, cutoff=0.5)
-                        if matches:
-                            data = [names_lower[matches[0]]]
-                            logger.info(f"Fuzzy matched '{product_name}' -> '{data[0]['name']}'")
+                        q = product_name.lower()
+                        # Prefer substring matches among tracked products before broad fuzzy matching
+                        tracked_sub = [
+                            names_lower[k] for k in names_lower
+                            if q in k and names_lower[k]["name"] in PRODUCTS_CONFIG
+                        ]
+                        any_sub = [names_lower[k] for k in names_lower if q in k]
+                        if tracked_sub:
+                            data = [tracked_sub[0]]
+                            logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
+                        elif any_sub:
+                            data = [any_sub[0]]
+                            logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
+                        else:
+                            matches = get_close_matches(q, names_lower.keys(), n=3, cutoff=0.5)
+                            if matches:
+                                data = [names_lower[matches[0]]]
+                                logger.info(f"Fuzzy matched '{product_name}' -> '{data[0]['name']}'")
                 if not data:
                     return json.dumps({"error": f"Product '{product_name}' not found. Use list_products to see available names."})
                 product = data[0]
@@ -638,26 +709,42 @@ async def execute_tool(tool_name: str, arguments: dict) -> str:
                     if isinstance(end, str) and "T" in end:
                         end = end[:10]
                     phases[phase.get("name", "Unknown")] = {"start": start, "end": end}
-                result = _enrich_lifecycle_result({
+                payload = {
                     "product": product.get("name"),
                     "version": target.get("name"),
                     "current_phase": target.get("type"),
-                    "tier": target.get("tier", "N/A"),
-                    "openshift_compatibility": target.get("openshift_compatibility", "N/A"),
-                    "phases": phases
-                })
+                    "tier": target.get("tier") or "N/A",
+                    "openshift_compatibility": target.get("openshift_compatibility") or "N/A",
+                    "phases": phases,
+                }
+                ocp_aligned = target.get("openshift_aligned_version")
+                if not ocp_aligned:
+                    extra_val = target.get("extra_header_value")
+                    if isinstance(extra_val, str) and re.match(r"^\d+\.\d+", extra_val.strip()):
+                        ocp_aligned = extra_val.strip()
+                if ocp_aligned and str(ocp_aligned).upper() != "N/A":
+                    payload["openshift_aligned_version"] = ocp_aligned
+                result = _enrich_lifecycle_result(payload)
                 return json.dumps(result)
 
             elif tool_name == "list_products":
+                query = (arguments.get("query") or "").strip().lower()
                 resp = await client.get(API_URL)
                 if resp.status_code != 200:
                     return json.dumps({"error": f"API returned {resp.status_code}"})
                 data = resp.json().get("data", [])
+                if query:
+                    filtered = [p for p in data if query in (p.get("name") or "").lower()]
+                else:
+                    # Keep tracked dashboard products first so truncation never hides them
+                    tracked = [p for p in data if p.get("name") in PRODUCTS_CONFIG]
+                    others = [p for p in data if p.get("name") not in PRODUCTS_CONFIG]
+                    filtered = tracked + others
                 products = [
                     {"name": p.get("name"), "versions_count": len(p.get("versions", []))}
-                    for p in data
+                    for p in filtered[:30]
                 ]
-                return json.dumps({"products": products})
+                return json.dumps({"products": products, "total_matching": len(filtered)})
 
         return json.dumps({"error": f"Unknown tool: {tool_name}"})
     except Exception as e:
