@@ -202,6 +202,8 @@ rh-lifecycle-summary/
 
 ## 🛡️ Admin Console (`/admin`)
 
+![admin-console](images/rhlifecycle-admin.png)
+
 The built-in admin panel is disabled by default until configured via environment variables:
 
 - `ADMIN_PASSWORD`: enables passphrase login on `/admin`.
@@ -211,7 +213,7 @@ The built-in admin panel is disabled by default until configured via environment
 Features include:
 - **Overview & System Health:** Subscriber/webhook counts by cadence, Turso/Resend/LLM status, and a one-click Red Hat lifecycle cache refresh.
 - **Subscriber Management:** Add/edit/verify/delete subscribers, resend verification emails, send `[TEST]` digests, clear alert history, and export CSV.
-- **Direct & Broadcast Email Composer:** Send branded HTML emails to specific address(es), selected subscribers, all verified subscribers, or subscribers watching a specific Red Hat product, with live preview and a Turso audit log.
+- **Direct & Broadcast Email Composer:** Send branded HTML emails to specific address(es), selected subscribers, all verified subscribers, or subscribers watching a specific Red Hat product — with optional live **Product EOL Dates** tables, live HTML preview, and a Turso audit log.
 - **Dispatch Dry-Run & Alert History:** Simulate what would send on Today / Next Monday / 1st of Month without sending, trigger live dispatch manually, and inspect/reset `sent_alerts` rows.
 - **Webhook Management:** Edit, test, clear history, or delete Slack / Microsoft Teams / Discord webhooks.
 
