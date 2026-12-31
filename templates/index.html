@@ -289,6 +289,45 @@
         .chat-bubble.assistant code { background: #16191d; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.8rem; }
         .chat-bubble.assistant strong { color: #f8f9fa; }
 
+        .sample-prompts {
+            display: flex;
+            flex-direction: column;
+            gap: 0.4rem;
+            margin: 0.5rem 0;
+        }
+        .sample-prompt-btn {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            width: 100%;
+            text-align: left;
+            background-color: #1e2228;
+            border: 1px solid #3f4650;
+            border-radius: 8px;
+            color: #e9ecef;
+            padding: 0.45rem 0.65rem;
+            font-size: 0.82rem;
+            font-style: italic;
+            cursor: pointer;
+            transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+        }
+        .sample-prompt-btn:hover {
+            border-color: var(--rh-red);
+            background-color: #252a32;
+            color: #ffffff;
+        }
+        .sample-prompt-btn i {
+            color: #adb5bd;
+            font-size: 0.85rem;
+            flex-shrink: 0;
+            transition: transform 0.15s ease, color 0.15s ease;
+        }
+        .sample-prompt-btn:hover i {
+            color: var(--rh-red);
+            transform: translateX(2px);
+        }
+
         .chat-typing {
             align-self: flex-start;
             color: #888;
@@ -475,10 +514,13 @@
         <div class="chat-messages" id="chatMessages">
             <div class="chat-bubble assistant">
                 <p>Hi! I'm the Red Hat Product Lifecycle Advisor.</p>
-                <p>Ask me about any Red Hat product's support status, EOL dates, or version compatibility. For example:</p>
-                <p><em>"Is RHEL 8.6 still supported?"</em><br>
-                <em>"What OCP versions work with RHOAI 3.5?"</em><br>
-                <em>"When does OpenShift 4.18 reach end of maintenance?"</em></p>
+                <p>Ask me about any Red Hat product's support status, EOL dates, or version compatibility. Try one of these:</p>
+                <div class="sample-prompts" id="samplePromptsContainer">
+                    <button type="button" class="sample-prompt-btn" data-prompt="Which version of OCP works with RHOAI 3.6?"><span>&ldquo;Which version of OCP works with RHOAI 3.6?&rdquo;</span><i class="bi bi-arrow-right-short"></i></button>
+                    <button type="button" class="sample-prompt-btn" data-prompt="When does OpenShift 5.0 reach end of maintenance?"><span>&ldquo;When does OpenShift 5.0 reach end of maintenance?&rdquo;</span><i class="bi bi-arrow-right-short"></i></button>
+                    <button type="button" class="sample-prompt-btn" data-prompt="Is RHEL 8 still supported?"><span>&ldquo;Is RHEL 8 still supported?&rdquo;</span><i class="bi bi-arrow-right-short"></i></button>
+                    <button type="button" class="sample-prompt-btn" data-prompt="Which OpenShift version has the longest support for AAP 2.7?"><span>&ldquo;Which OpenShift version has the longest support for AAP 2.7?&rdquo;</span><i class="bi bi-arrow-right-short"></i></button>
+                </div>
                 <p style="font-size: 0.78rem; color: #adb5bd; border-top: 1px solid #343a40; padding-top: 0.5rem; margin-top: 0.5rem;">
                     <i class="bi bi-exclamation-triangle text-warning me-1"></i><strong>Caution:</strong> AI-generated responses may contain inaccuracies. Always verify with <a href="https://access.redhat.com/product-life-cycles" target="_blank" rel="noopener noreferrer" class="link-danger">official Red Hat documentation</a> and contact <a href="https://access.redhat.com/support" target="_blank" rel="noopener noreferrer" class="link-danger">Red Hat Support</a> for critical decisions.
                 </p>
@@ -733,6 +775,7 @@
                     container.innerHTML += accordionHtml;
                 });
 
+                updateSamplePromptsFromData(data.products);
                 document.getElementById('loading').classList.add('d-none');
                 container.classList.remove('d-none');
                 filterProducts();
@@ -893,8 +936,116 @@
         document.addEventListener("DOMContentLoaded", () => loadData(false));
 
         // --- Lifecycle Advisor Chat ---
+        const DEFAULT_SAMPLE_PROMPTS = [
+            "Which version of OCP works with RHOAI 3.6?",
+            "When does OpenShift 5.0 reach end of maintenance?",
+            "Is RHEL 8 still supported?",
+            "Which OpenShift version has the longest support for AAP 2.7?"
+        ];
+        let currentSamplePrompts = [...DEFAULT_SAMPLE_PROMPTS];
         let chatHistory = [];
         let chatBusy = false;
+
+        function isActiveVersion(v) {
+            const status = determineRealStatus(v).toLowerCase();
+            return !status.includes('end of life') && !status.includes('end of maintenance');
+        }
+
+        function buildSamplePrompts(products) {
+            if (!Array.isArray(products) || products.length === 0) {
+                return [...DEFAULT_SAMPLE_PROMPTS];
+            }
+
+            const prompts = [];
+            const findProduct = (predicate) => products.find(p => predicate((p.product_name || '').toLowerCase()));
+
+            // 1. Latest active RHOAI + OCP compatibility
+            const rhoai = findProduct(name => name.includes('openshift ai'));
+            if (rhoai && Array.isArray(rhoai.versions) && rhoai.versions.length > 0) {
+                const ver = rhoai.versions.find(v => isActiveVersion(v) && v.ocp_compat && v.ocp_compat !== 'N/A')
+                    || rhoai.versions.find(isActiveVersion)
+                    || rhoai.versions[0];
+                if (ver && ver.name) {
+                    prompts.push(`Which version of OCP works with RHOAI ${ver.name}?`);
+                }
+            }
+
+            // 2. Latest active OpenShift Container Platform end of maintenance
+            const ocp = findProduct(name => name.includes('openshift container platform'));
+            if (ocp && Array.isArray(ocp.versions) && ocp.versions.length > 0) {
+                const ver = ocp.versions.find(v => isActiveVersion(v) && v.maint && v.maint !== 'N/A')
+                    || ocp.versions.find(isActiveVersion)
+                    || ocp.versions[0];
+                if (ver && ver.name) {
+                    prompts.push(`When does OpenShift ${ver.name} reach end of maintenance?`);
+                }
+            }
+
+            // 3. RHEL support status (prefer active Maintenance Support version, else oldest active)
+            const rhel = findProduct(name => name === 'red hat enterprise linux');
+            if (rhel && Array.isArray(rhel.versions) && rhel.versions.length > 0) {
+                const maintVer = rhel.versions.find(v => isActiveVersion(v) && determineRealStatus(v).toLowerCase().includes('maintenance'));
+                if (maintVer && maintVer.name) {
+                    prompts.push(`Is RHEL ${maintVer.name} still supported?`);
+                } else {
+                    const activeVersions = rhel.versions.filter(isActiveVersion);
+                    const targetVer = activeVersions[activeVersions.length - 1] || rhel.versions[0];
+                    if (targetVer && targetVer.name) {
+                        prompts.push(`When does RHEL ${targetVer.name} Full Support end?`);
+                    }
+                }
+            }
+
+            // 4. Cross-product OpenShift + latest active AAP recommendation
+            const aap = findProduct(name => name.includes('ansible automation platform'));
+            if (aap && Array.isArray(aap.versions) && aap.versions.length > 0) {
+                const ver = aap.versions.find(isActiveVersion) || aap.versions[0];
+                if (ver && ver.name) {
+                    prompts.push(`Which OpenShift version has the longest support for AAP ${ver.name}?`);
+                }
+            }
+
+            return prompts.length > 0 ? prompts : [...DEFAULT_SAMPLE_PROMPTS];
+        }
+
+        function renderSamplePrompts(container, prompts) {
+            if (!container) return;
+            container.replaceChildren();
+            prompts.forEach(text => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'sample-prompt-btn';
+                btn.dataset.prompt = text;
+
+                const span = document.createElement('span');
+                span.textContent = `\u201C${text}\u201D`;
+
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-arrow-right-short';
+
+                btn.appendChild(span);
+                btn.appendChild(icon);
+                container.appendChild(btn);
+            });
+        }
+
+        function updateSamplePromptsFromData(products) {
+            currentSamplePrompts = buildSamplePrompts(products);
+            const container = document.getElementById('samplePromptsContainer');
+            if (container) {
+                renderSamplePrompts(container, currentSamplePrompts);
+            }
+        }
+
+        document.getElementById('chatMessages').addEventListener('click', function(e) {
+            const btn = e.target.closest('.sample-prompt-btn');
+            if (!btn || chatBusy) return;
+            const promptText = btn.dataset.prompt;
+            if (!promptText) return;
+            const input = document.getElementById('chatInput');
+            input.value = promptText;
+            sendChatMessage();
+        });
 
         function openChatPanel() {
             const panel = document.getElementById('chatPanel');
@@ -949,15 +1100,13 @@
             container.innerHTML = `
                 <div class="chat-bubble assistant">
                     <p>Hi! I'm the Red Hat Product Lifecycle Advisor.</p>
-                    <p>Ask me about any Red Hat product's support status, EOL dates, or version compatibility. For example:</p>
-                    <p><em>"Is RHEL 8.6 still supported?"</em><br>
-                    <em>"What OCP versions work with RHOAI 3.5?"</em><br>
-                    <em>"When does OpenShift 4.18 reach end of maintenance?"</em><br>
-                    <em>"Recommend me a OpenShift version that has the longest supported duration for my AAP deployment"</em></p>
+                    <p>Ask me about any Red Hat product's support status, EOL dates, or version compatibility. Try one of these:</p>
+                    <div class="sample-prompts" id="samplePromptsContainer"></div>
                     <p style="font-size: 0.78rem; color: #adb5bd; border-top: 1px solid #343a40; padding-top: 0.5rem; margin-top: 0.5rem;">
                         <i class="bi bi-exclamation-triangle text-warning me-1"></i><strong>Caution:</strong> AI-generated responses may contain inaccuracies. Always verify with <a href="https://access.redhat.com/product-life-cycles" target="_blank" rel="noopener noreferrer" class="link-danger">official Red Hat documentation</a> and contact <a href="https://access.redhat.com/support" target="_blank" rel="noopener noreferrer" class="link-danger">Red Hat Support</a> for critical decisions.
                     </p>
                 </div>`;
+            renderSamplePrompts(document.getElementById('samplePromptsContainer'), currentSamplePrompts);
             const panel = document.getElementById('chatPanel');
             panel.classList.remove('expanded', 'auto-scaled');
             document.getElementById('expandIcon').className = 'bi bi-arrows-fullscreen';
