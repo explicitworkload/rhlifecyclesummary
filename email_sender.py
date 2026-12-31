@@ -416,12 +416,28 @@ def _format_inline_safe(line: str) -> str:
     return _URL_RE.sub(_linkify, escaped)
 
 
+def _eol_badge_style(days_remaining: int) -> tuple[str, str, str]:
+    """Return (bg_hex, fg_hex, badge_label) for an EOL table row."""
+    if days_remaining <= 0:
+        return ("#dc3545", "#ffffff", "EOL")
+    if days_remaining <= 30:
+        return ("#dc3545", "#ffffff", f"{days_remaining}d left")
+    if days_remaining <= 60:
+        return ("#fd7e14", "#000000", f"{days_remaining}d left")
+    if days_remaining <= 90:
+        return ("#ffc107", "#000000", f"{days_remaining}d left")
+    if days_remaining <= 120:
+        return ("#0dcaf0", "#000000", f"{days_remaining}d left")
+    return ("#198754", "#ffffff", f"{days_remaining}d left")
+
+
 def render_custom_email_html(
     subject: str,
     body_text: str,
     *,
     cta_label: str = "",
     cta_url: str = "",
+    eol_rows: Optional[list[dict]] = None,
     manage_url: Optional[str] = None,
     unsub_url: Optional[str] = None,
     base_url: Optional[str] = None,
@@ -446,6 +462,56 @@ def render_custom_email_html(
             joined = "<br>".join(_format_inline_safe(ln) for ln in lines)
             blocks_html.append(f'<p style="margin:0 0 14px 0;">{joined}</p>')
 
+    eol_text_lines: list[str] = []
+    if eol_rows:
+        tr_html: list[str] = []
+        for row in eol_rows:
+            days = int(row.get("days_remaining", 0))
+            bg, fg, badge_label = _eol_badge_style(days)
+            link = row.get("official_link") or root
+            prod = row.get("product", "")
+            ver = row.get("version", "")
+            status = row.get("status", "")
+            target_date = row.get("target_date", "")
+            tr_html.append(
+                f"""<tr>
+                  <td style="padding:9px 8px;border-bottom:1px solid #2b3036;color:#ffffff;font-weight:600;">
+                    <a href="{escape(link)}" style="color:#ffffff;text-decoration:none;">{escape(prod)} {escape(ver)}</a>
+                  </td>
+                  <td style="padding:9px 8px;border-bottom:1px solid #2b3036;color:#ced4da;">{escape(status)}</td>
+                  <td style="padding:9px 8px;border-bottom:1px solid #2b3036;color:#ced4da;white-space:nowrap;">{escape(target_date)}</td>
+                  <td style="padding:9px 8px;border-bottom:1px solid #2b3036;text-align:right;white-space:nowrap;">
+                    <span style="display:inline-block;background-color:{bg};color:{fg};font-weight:700;font-size:11px;padding:3px 8px;border-radius:12px;">{escape(badge_label)}</span>
+                  </td>
+                </tr>"""
+            )
+            detail = f"Ended {target_date}" if days <= 0 else f"Ends {target_date}"
+            eol_text_lines.append(f"- {prod} {ver} ({status}): {detail} [{badge_label}] — {link}")
+
+        blocks_html.append(
+            f"""<div style="margin:18px 0 14px 0;">
+              <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#f87171;margin:0 0 8px 0;">
+                Red Hat Product Support &amp; EOL Dates
+              </div>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;border:1px solid #343a40;border-radius:8px;overflow:hidden;">
+                <thead>
+                  <tr style="background-color:#16191d;color:#adb5bd;text-transform:uppercase;font-size:11px;">
+                    <th align="left" style="padding:8px;border-bottom:1px solid #343a40;">Product</th>
+                    <th align="left" style="padding:8px;border-bottom:1px solid #343a40;">Phase</th>
+                    <th align="left" style="padding:8px;border-bottom:1px solid #343a40;">Support End / EOL</th>
+                    <th align="right" style="padding:8px;border-bottom:1px solid #343a40;">Timeline</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {"".join(tr_html)}
+                </tbody>
+              </table>
+              <div style="font-size:11px;color:#adb5bd;margin-top:6px;">
+                Dates are fetched live from the official Red Hat Product Life Cycles API.
+              </div>
+            </div>"""
+        )
+
     clean_cta_label = (cta_label or "").strip()
     clean_cta_url = (cta_url or "").strip()
     if clean_cta_label and clean_cta_url.startswith(("http://", "https://")):
@@ -466,15 +532,20 @@ def render_custom_email_html(
 
     html = _wrap_email_html(subject, "\n".join(blocks_html), footer_html)
 
-    text_parts = [clean_body]
+    text_parts: list[str] = []
+    if clean_body:
+        text_parts.append(clean_body)
+    if eol_text_lines:
+        text_parts.append("Red Hat Product Support & EOL Dates:\n" + "\n".join(eol_text_lines))
     if clean_cta_label and clean_cta_url.startswith(("http://", "https://")):
-        text_parts.append(f"\n{clean_cta_label}: {clean_cta_url}")
-    text_parts.append(f"\n---\nDashboard: {root}")
+        text_parts.append(f"{clean_cta_label}: {clean_cta_url}")
+    footer_text = [f"---\nDashboard: {root}"]
     if manage_url:
-        text_parts.append(f"Manage preferences: {manage_url}")
+        footer_text.append(f"Manage preferences: {manage_url}")
     if unsub_url:
-        text_parts.append(f"Unsubscribe: {unsub_url}")
-    plain_text = "\n".join(text_parts) + "\n"
+        footer_text.append(f"Unsubscribe: {unsub_url}")
+    text_parts.append("\n".join(footer_text))
+    plain_text = "\n\n".join(text_parts) + "\n"
     return html, plain_text
 
 
@@ -485,6 +556,7 @@ async def send_admin_custom_email(
     body_text: str,
     cta_label: str = "",
     cta_url: str = "",
+    eol_rows: Optional[list[dict]] = None,
     subscriber: Optional[dict] = None,
     base_url: Optional[str] = None,
     idempotency_key: str,
@@ -506,6 +578,7 @@ async def send_admin_custom_email(
         body_text,
         cta_label=cta_label,
         cta_url=cta_url,
+        eol_rows=eol_rows,
         manage_url=manage_url,
         unsub_url=unsub_url,
         base_url=root,

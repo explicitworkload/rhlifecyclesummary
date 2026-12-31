@@ -542,8 +542,39 @@
                         </div>
 
                         <div class="mb-3">
-                            <label for="emailBodyInput" class="form-label small fw-semibold">Message Body</label>
-                            <textarea id="emailBodyInput" class="form-control form-control-sm" rows="7" placeholder="Write your message here...&#10;&#10;Supports blank lines for paragraphs, **bold**, - bullet lists, and automatic https:// links."></textarea>
+                            <label for="emailBodyInput" class="form-label small fw-semibold">Message Body <span class="text-secondary fw-normal">(optional if EOL table is attached)</span></label>
+                            <textarea id="emailBodyInput" class="form-control form-control-sm" rows="6" placeholder="Write your message here...&#10;&#10;Supports blank lines for paragraphs, **bold**, - bullet lists, and automatic https:// links."></textarea>
+                        </div>
+
+                        <div class="p-3 rounded mb-3" style="background:#16191d;border:1px solid #343a40;">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <label class="form-label small fw-semibold mb-0">
+                                    <i class="bi bi-calendar-event text-danger me-1"></i>Include Product EOL Dates
+                                    <span class="badge text-bg-secondary ms-1" id="emailEolCountBadge">0 rows</span>
+                                </label>
+                                <button type="button" class="btn btn-link btn-sm p-0 text-secondary text-decoration-none d-none" id="btnEmailClearEol">Clear all</button>
+                            </div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-sm-6">
+                                    <select id="emailEolProdSelect" class="form-select form-select-sm"></select>
+                                </div>
+                                <div class="col-sm-4">
+                                    <select id="emailEolVerSelect" class="form-select form-select-sm">
+                                        <option value="*">All active versions</option>
+                                        <option value="expiring_120">Expiring ≤ 120d</option>
+                                    </select>
+                                </div>
+                                <div class="col-sm-2">
+                                    <button type="button" class="btn btn-outline-light btn-sm w-100" id="btnEmailAddEol">Add</button>
+                                </div>
+                            </div>
+                            <div id="emailEolChips" class="d-flex flex-wrap gap-2 mb-2">
+                                <span class="text-secondary small fst-italic">No product EOL dates attached.</span>
+                            </div>
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="emailIncludeExpiredCheck">
+                                <label class="form-check-label small text-secondary" for="emailIncludeExpiredCheck">Include already-EOL versions when selecting "All active versions"</label>
+                            </div>
                         </div>
 
                         <div class="row g-2 mb-3">
@@ -871,6 +902,7 @@
         historyTab: 'email',
         subModalItems: [],
         whModalItems: [],
+        emailEolItems: [],
         adminEmailHint: {{ admin_email_hint | tojson }},
     };
 
@@ -996,12 +1028,13 @@
         const optsHtml = state.productCatalog
             .map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`)
             .join('');
-        ['subWatchProdSelect', 'whWatchProdSelect', 'emailProductFilter'].forEach(id => {
+        ['subWatchProdSelect', 'whWatchProdSelect', 'emailProductFilter', 'emailEolProdSelect'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.innerHTML = optsHtml;
         });
         updateVersionSelect('subWatchProdSelect', 'subWatchVerSelect');
         updateVersionSelect('whWatchProdSelect', 'whWatchVerSelect');
+        updateEmailEolVersionSelect();
         updateProductRecipientHint();
     }
 
@@ -1014,8 +1047,20 @@
             versions.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
     }
 
+    function updateEmailEolVersionSelect() {
+        const prodName = document.getElementById('emailEolProdSelect').value;
+        const verEl = document.getElementById('emailEolVerSelect');
+        const entry = state.productCatalog.find(p => p.name === prodName);
+        const versions = entry ? entry.versions : [];
+        verEl.innerHTML =
+            `<option value="*">All active versions</option>` +
+            `<option value="expiring_120">Expiring ≤ 120d</option>` +
+            versions.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    }
+
     document.getElementById('subWatchProdSelect').addEventListener('change', () => updateVersionSelect('subWatchProdSelect', 'subWatchVerSelect'));
     document.getElementById('whWatchProdSelect').addEventListener('change', () => updateVersionSelect('whWatchProdSelect', 'whWatchVerSelect'));
+    document.getElementById('emailEolProdSelect').addEventListener('change', updateEmailEolVersionSelect);
 
     document.getElementById('btnRefreshOverview').addEventListener('click', loadOverview);
     document.getElementById('btnForceCacheRefresh').addEventListener('click', async () => {
@@ -1325,17 +1370,80 @@
     }
     document.getElementById('emailProductFilter').addEventListener('change', updateProductRecipientHint);
 
+    function renderEmailEolChips() {
+        const box = document.getElementById('emailEolChips');
+        const clearBtn = document.getElementById('btnEmailClearEol');
+        clearBtn.classList.toggle('d-none', !state.emailEolItems.length);
+        if (!state.emailEolItems.length) {
+            box.innerHTML = `<span class="text-secondary small fst-italic">No product EOL dates attached.</span>`;
+            document.getElementById('emailEolCountBadge').textContent = '0 rows';
+            return;
+        }
+        box.innerHTML = state.emailEolItems.map((it, idx) => {
+            const verLabel = it.version === '*'
+                ? ' (all active)'
+                : (it.version === 'expiring_120' ? ' (expiring ≤ 120d)' : ' ' + it.version);
+            return `
+                <span class="watch-chip">
+                    ${esc(it.product + verLabel)}
+                    <button type="button" data-eol-remove="${idx}" aria-label="Remove">&times;</button>
+                </span>
+            `;
+        }).join('');
+        box.querySelectorAll('button[data-eol-remove]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.emailEolItems.splice(parseInt(btn.dataset.eolRemove, 10), 1);
+                renderEmailEolChips();
+                refreshEmailPreview();
+            });
+        });
+    }
+
+    document.getElementById('btnEmailAddEol').addEventListener('click', () => {
+        const product = document.getElementById('emailEolProdSelect').value;
+        const version = document.getElementById('emailEolVerSelect').value || '*';
+        if (!product) return;
+        if (!state.emailEolItems.some(i => i.product === product && i.version === version)) {
+            state.emailEolItems.push({ product, version });
+            renderEmailEolChips();
+            refreshEmailPreview();
+        }
+    });
+
+    document.getElementById('btnEmailClearEol').addEventListener('click', () => {
+        state.emailEolItems = [];
+        renderEmailEolChips();
+        refreshEmailPreview();
+    });
+
+    document.getElementById('emailIncludeExpiredCheck').addEventListener('change', () => {
+        if (state.emailEolItems.length) refreshEmailPreview();
+    });
+
     async function refreshEmailPreview() {
         const subject = document.getElementById('emailSubjectInput').value.trim() || 'Preview Subject';
-        const body = document.getElementById('emailBodyInput').value || 'Type a message on the left to see the live Red Hat branded HTML preview.';
+        const rawBody = document.getElementById('emailBodyInput').value;
+        const body = rawBody || (state.emailEolItems.length ? '' : 'Type a message on the left or attach product EOL dates below to see the live Red Hat branded HTML preview.');
         const cta_label = document.getElementById('emailCtaLabel').value.trim();
         const cta_url = document.getElementById('emailCtaUrl').value.trim();
+        const include_eol_expired = document.getElementById('emailIncludeExpiredCheck').checked;
         try {
             const res = await api('/api/admin/emails/preview', {
                 method: 'POST',
-                body: JSON.stringify({ subject, body, cta_label, cta_url }),
+                body: JSON.stringify({
+                    subject,
+                    body,
+                    cta_label,
+                    cta_url,
+                    eol_items: state.emailEolItems,
+                    include_eol_expired,
+                }),
             });
             document.getElementById('emailPreviewFrame').srcdoc = res.html;
+            const eolCount = res.eol_count ?? 0;
+            const badge = document.getElementById('emailEolCountBadge');
+            badge.textContent = `${eolCount} row${eolCount === 1 ? '' : 's'}`;
+            badge.className = `badge ms-1 ${eolCount > 0 ? 'text-bg-danger' : 'text-bg-secondary'}`;
         } catch (err) {
             toast(`Preview failed: ${err.message}`, 'danger');
         }
@@ -1346,8 +1454,8 @@
     document.getElementById('btnSendTestEmail').addEventListener('click', async () => {
         const subject = document.getElementById('emailSubjectInput').value.trim();
         const body = document.getElementById('emailBodyInput').value.trim();
-        if (!subject || !body) {
-            toast('Enter both a subject and message body first.', 'warning');
+        if (!subject || (!body && !state.emailEolItems.length)) {
+            toast('Enter a subject and either a message body or product EOL dates.', 'warning');
             return;
         }
         let testEmail = state.adminEmailHint;
@@ -1366,10 +1474,12 @@
                     body,
                     cta_label: document.getElementById('emailCtaLabel').value.trim(),
                     cta_url: document.getElementById('emailCtaUrl').value.trim(),
+                    eol_items: state.emailEolItems,
+                    include_eol_expired: document.getElementById('emailIncludeExpiredCheck').checked,
                     test_email: testEmail.trim(),
                 }),
             });
-            toast(`Test email sent to ${testEmail} (${res.sent_count}/${res.recipient_count}).`);
+            toast(`Test email sent to ${testEmail} (${res.sent_count}/${res.recipient_count}${res.eol_rows_included ? `, ${res.eol_rows_included} EOL rows` : ''}).`);
             await loadAdminEmailLog();
         } catch (err) {
             toast(`Test send failed: ${err.message}`, 'danger');
@@ -1384,12 +1494,13 @@
         const body = document.getElementById('emailBodyInput').value.trim();
         const cta_label = document.getElementById('emailCtaLabel').value.trim();
         const cta_url = document.getElementById('emailCtaUrl').value.trim();
+        const include_eol_expired = document.getElementById('emailIncludeExpiredCheck').checked;
         const direct_emails = document.getElementById('directEmailsInput').value;
         const subscriber_ids = Array.from(document.querySelectorAll('.email-sub-cb:checked')).map(c => c.value);
         const product_filter = document.getElementById('emailProductFilter').value;
 
-        if (!subject || !body) {
-            toast('Subject and message body are required.', 'warning');
+        if (!subject || (!body && !state.emailEolItems.length)) {
+            toast('Enter a subject and either a message body or product EOL dates.', 'warning');
             return;
         }
 
@@ -1399,7 +1510,8 @@
         else if (mode === 'all_verified') summary = `ALL ${state.subscribers.filter(s => s.verified).length} verified subscriber(s)`;
         else if (mode === 'product') summary = `verified subscribers watching ${product_filter}`;
 
-        if (!confirm(`Send email "${subject}" to ${summary}?`)) return;
+        const eolNote = state.emailEolItems.length ? ` with selected EOL dates table` : '';
+        if (!confirm(`Send email "${subject}"${eolNote} to ${summary}?`)) return;
 
         const btn = document.getElementById('btnSendCustomEmail');
         btn.disabled = true;
@@ -1408,13 +1520,15 @@
                 method: 'POST',
                 body: JSON.stringify({
                     mode, subject, body, cta_label, cta_url,
+                    eol_items: state.emailEolItems,
+                    include_eol_expired,
                     direct_emails, subscriber_ids, product_filter,
                 }),
             });
             if (res.failed_count > 0) {
                 toast(`Sent ${res.sent_count}/${res.recipient_count} (${res.failed_count} failed).`, 'warning');
             } else {
-                toast(`Email sent to ${res.sent_count} recipient(s).`);
+                toast(`Email sent to ${res.sent_count} recipient(s)${res.eol_rows_included ? ` (${res.eol_rows_included} EOL rows)` : ''}.`);
             }
             await Promise.all([loadAdminEmailLog(), loadOverview()]);
         } catch (err) {

@@ -275,18 +275,22 @@ class AdminWebhookUpdateRequest(BaseModel):
 
 
 class AdminEmailPreviewRequest(BaseModel):
-    subject: str
-    body: str
+    subject: str = ""
+    body: str = ""
     cta_label: str = ""
     cta_url: str = ""
+    eol_items: list[dict] = []
+    include_eol_expired: bool = False
 
 
 class AdminEmailSendRequest(BaseModel):
     mode: str  # direct | selected | all_verified | product | test_self
     subject: str
-    body: str
+    body: str = ""
     cta_label: str = ""
     cta_url: str = ""
+    eol_items: list[dict] = []
+    include_eol_expired: bool = False
     direct_emails: str = ""
     subscriber_ids: list[str] = []
     product_filter: str = ""
@@ -759,16 +763,24 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
         if denied:
             return denied
         base_url = ctx.request_base_url(request)
+        eol_rows: list[dict] = []
+        if req.eol_items:
+            all_products = await ctx.get_all_lifecycle_data(force=False)
+            today_str = datetime.now(timezone.utc).date().strftime("%Y-%m-%d")
+            eol_rows = _resolve_eol_rows(
+                ctx, all_products, req.eol_items, req.include_eol_expired, today_str, base_url
+            )
         html, text = render_custom_email_html(
             subject=req.subject or "(No subject)",
             body_text=req.body or "",
             cta_label=req.cta_label,
             cta_url=req.cta_url,
+            eol_rows=eol_rows,
             manage_url=f"{base_url}/alerts/manage?token=preview",
             unsub_url=f"{base_url}/alerts/unsubscribe?token=preview",
             base_url=base_url,
         )
-        return {"html": html, "text": text}
+        return {"html": html, "text": text, "eol_count": len(eol_rows)}
 
     @router.post("/api/admin/emails/send")
     async def admin_send_custom_email(req: AdminEmailSendRequest, request: Request):
@@ -780,12 +792,27 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
 
         subject = (req.subject or "").strip()
         body = (req.body or "").strip()
-        if not subject or not body:
-            return JSONResponse(status_code=400, content={"error": "Subject and message body are required."})
+        if not subject:
+            return JSONResponse(status_code=400, content={"error": "Subject is required."})
         if len(subject) > 200:
             return JSONResponse(status_code=400, content={"error": "Subject must be 200 characters or fewer."})
         if req.cta_url and not req.cta_url.strip().startswith(("http://", "https://")):
             return JSONResponse(status_code=400, content={"error": "Button URL must start with http:// or https://"})
+
+        base_url = ctx.request_base_url(request)
+        eol_rows: list[dict] = []
+        if req.eol_items:
+            all_products = await ctx.get_all_lifecycle_data(force=False)
+            today_str = datetime.now(timezone.utc).date().strftime("%Y-%m-%d")
+            eol_rows = _resolve_eol_rows(
+                ctx, all_products, req.eol_items, req.include_eol_expired, today_str, base_url
+            )
+
+        if not body and not eol_rows:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "Enter a message body or include at least one product EOL entry."},
+            )
 
         mode = (req.mode or "").strip().lower()
         all_subs = await alerts_store.list_all_subscribers()
@@ -846,7 +873,6 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
         if not targets:
             return JSONResponse(status_code=400, content={"error": "No valid recipients matched your selection."})
 
-        base_url = ctx.request_base_url(request)
         batch_id = secrets.token_hex(6)
         sent_emails: list[str] = []
         failed: list[dict] = []
@@ -862,6 +888,7 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                     body_text=body,
                     cta_label=req.cta_label,
                     cta_url=req.cta_url,
+                    eol_rows=eol_rows,
                     subscriber=sub_obj,
                     base_url=base_url,
                     idempotency_key=f"admin-msg-{batch_id}-{idx}",
@@ -871,22 +898,28 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                 logger.error(f"[admin] custom email failed for {email_addr}: {type(e).__name__}: {e}")
                 failed.append({"email": email_addr, "error": f"{type(e).__name__}: {str(e)[:120]}"})
 
+        log_preview = body
+        if eol_rows:
+            suffix = f"[{len(eol_rows)} EOL date(s) included]"
+            log_preview = f"{body} {suffix}".strip() if body else suffix
+
         log_entry = await alerts_store.record_admin_email_log(
             recipients=[t[0] for t in targets],
             sent_count=len(sent_emails),
             failed_count=len(failed),
             subject=subject,
-            body_preview=body,
+            body_preview=log_preview,
             target_mode=mode,
         )
         logger.info(
-            f"[admin] custom email batch={batch_id} mode={mode} sent={len(sent_emails)}/{len(targets)} failed={len(failed)}"
+            f"[admin] custom email batch={batch_id} mode={mode} eol_rows={len(eol_rows)} sent={len(sent_emails)}/{len(targets)} failed={len(failed)}"
         )
         return {
             "status": "completed",
             "recipient_count": len(targets),
             "sent_count": len(sent_emails),
             "failed_count": len(failed),
+            "eol_rows_included": len(eol_rows),
             "failed": failed,
             "log": log_entry,
         }
@@ -1152,3 +1185,48 @@ def _evaluate_all_versions(
                 }
             )
     return evaluated
+
+
+def _resolve_eol_rows(
+    ctx: AdminContext,
+    all_products: list[dict],
+    eol_items: list[dict],
+    include_expired: bool,
+    today_str: str,
+    base_url: str,
+) -> list[dict]:
+    """Resolve admin-selected product/version specs into sorted live lifecycle rows."""
+    evaluated = _evaluate_all_versions(ctx, all_products, today_str, base_url)
+    seen: set[tuple[str, str]] = set()
+    rows: list[dict] = []
+
+    for item in eol_items or []:
+        if not isinstance(item, dict):
+            continue
+        prod = (item.get("product") or "").strip()
+        ver = (item.get("version") or "*").strip()
+        if not prod:
+            continue
+        prod_low = prod.lower()
+
+        for ev in evaluated:
+            if ev["product"].lower() != prod_low:
+                continue
+            key = (ev["product"], ev["version"])
+            if key in seen:
+                continue
+
+            days = ev["days_remaining"]
+            if ver == "expiring_120":
+                matched = -14 <= days <= 120
+            elif ver == "*":
+                matched = True if include_expired else days > 0
+            else:
+                matched = ev["version"] == ver
+
+            if matched:
+                seen.add(key)
+                rows.append(ev)
+
+    rows.sort(key=lambda r: (r["product"], r["days_remaining"], r["version"]))
+    return rows
