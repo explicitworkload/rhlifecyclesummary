@@ -669,7 +669,17 @@
                         </li>
                         <li class="nav-item" role="presentation">
                             <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabEmail" type="button" role="tab">
-                                <i class="bi bi-envelope-fill me-1"></i>Email Alerts
+                                <i class="bi bi-envelope-fill me-1"></i>Email
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabWebhook" type="button" role="tab">
+                                <i class="bi bi-broadcast me-1"></i>Slack / Teams / Discord
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabProm" type="button" role="tab">
+                                <i class="bi bi-graph-up me-1"></i>Prometheus / API
                             </button>
                         </li>
                     </ul>
@@ -721,7 +731,7 @@
                         <div class="tab-pane fade" id="tabEmail" role="tabpanel">
                             <div id="emailDisabledNotice" class="alert alert-dark border-secondary small d-none mb-0">
                                 <i class="bi bi-info-circle text-warning me-1"></i>
-                                Email alerts are not yet enabled on this server (waiting for <code>RESEND_API_KEY</code>). You can use <strong>Live Calendar</strong> or <strong>RSS / Atom Feed</strong> right now!
+                                Email alerts are not yet enabled on this server (waiting for <code>RESEND_API_KEY</code>). You can use <strong>Live Calendar</strong>, <strong>RSS</strong>, <strong>Webhooks</strong>, or <strong>Prometheus</strong> right now!
                             </div>
                             <div id="emailFormWrap">
                                 <p class="small text-secondary mb-2">
@@ -737,6 +747,58 @@
                                     </div>
                                 </form>
                                 <div id="subEmailFeedback" class="alert d-none py-2 small mb-0 mt-2"></div>
+                            </div>
+                        </div>
+
+                        <!-- Slack / Teams / Discord Webhooks Tab -->
+                        <div class="tab-pane fade" id="tabWebhook" role="tabpanel">
+                            <p class="small text-secondary mb-2">
+                                Paste an incoming webhook URL from <strong>Slack</strong> (<code>hooks.slack.com</code>), <strong>Discord</strong> (<code>discord.com/api/webhooks</code>), or <strong>Microsoft Teams</strong> (Workflows / Office webhook). We'll send a test confirmation card immediately.
+                            </p>
+                            <form id="webhookAlertForm" onsubmit="submitWebhookSubscription(event)">
+                                <div class="mb-2">
+                                    <div class="input-group input-group-sm">
+                                        <span class="input-group-text bg-dark border-secondary text-secondary" id="webhookDetectedBadge">
+                                            <i class="bi bi-link-45deg"></i>
+                                        </span>
+                                        <input type="url" id="subWebhookUrl" class="form-control bg-dark text-light border-secondary" placeholder="https://hooks.slack.com/services/... or Discord / Teams URL" required oninput="updateWebhookBadge()">
+                                    </div>
+                                </div>
+                                <div class="d-flex gap-2">
+                                    <input type="text" id="subWebhookLabel" class="form-control form-control-sm bg-dark text-light border-secondary" placeholder="Optional label (e.g. #platform-ops)" maxlength="80">
+                                    <button type="submit" class="btn btn-danger btn-sm px-3 text-nowrap" id="subWebhookBtn">
+                                        <i class="bi bi-send-check me-1"></i>Verify &amp; Connect
+                                    </button>
+                                </div>
+                            </form>
+                            <div id="subWebhookFeedback" class="alert d-none py-2 small mb-0 mt-2"></div>
+                        </div>
+
+                        <!-- Prometheus / JSON API Tab -->
+                        <div class="tab-pane fade" id="tabProm" role="tabpanel">
+                            <p class="small text-secondary mb-2">
+                                Scrape live lifecycle metrics directly with <strong>Prometheus / OpenShift Monitoring</strong> and route alerts through Alertmanager, or poll the JSON API from Ansible / CI.
+                            </p>
+                            <label class="form-label text-secondary mb-1" style="font-size: 0.75rem;">Prometheus scrape endpoint:</label>
+                            <div class="input-group input-group-sm mb-2">
+                                <input type="text" class="form-control sub-url-input" id="promMetricsUrl" readonly>
+                                <button class="btn btn-outline-light" type="button" onclick="copyFieldValue('promMetricsUrl', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                </button>
+                            </div>
+                            <label class="form-label text-secondary mb-1" style="font-size: 0.75rem;">Expiring versions JSON API:</label>
+                            <div class="input-group input-group-sm mb-2">
+                                <input type="text" class="form-control sub-url-input" id="expiringApiUrl" readonly>
+                                <button class="btn btn-outline-secondary" type="button" onclick="copyFieldValue('expiringApiUrl', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                </button>
+                            </div>
+                            <label class="form-label text-secondary mb-1" style="font-size: 0.75rem;">Sample PromQL alert rule:</label>
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control sub-url-input" id="promAlertRule" readonly value="rh_lifecycle_days_remaining >= 0 and rh_lifecycle_days_remaining <= 60">
+                                <button class="btn btn-outline-secondary" type="button" onclick="copyFieldValue('promAlertRule', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -1765,6 +1827,25 @@
             if (rssInput) rssInput.value = feedUrl;
             const slackInput = document.getElementById('slackFeedCmd');
             if (slackInput) slackInput.value = `/feed subscribe ${feedUrl}`;
+
+            const promParams = new URLSearchParams();
+            if (itemTokens.length) promParams.set('items', itemTokens.join(','));
+            const promQs = promParams.toString();
+            const promUrl = `${origin}/metrics${promQs ? '?' + promQs : ''}`;
+
+            const maxDays = Math.max(...thresholds);
+            const expParams = new URLSearchParams();
+            if (maxDays !== 120) expParams.set('days', String(maxDays));
+            if (itemTokens.length) expParams.set('items', itemTokens.join(','));
+            const expQs = expParams.toString();
+            const expUrl = `${origin}/api/expiring${expQs ? '?' + expQs : ''}`;
+
+            const promInput = document.getElementById('promMetricsUrl');
+            if (promInput) promInput.value = promUrl;
+            const expInput = document.getElementById('expiringApiUrl');
+            if (expInput) expInput.value = expUrl;
+            const promRule = document.getElementById('promAlertRule');
+            if (promRule) promRule.value = `rh_lifecycle_days_remaining >= 0 and rh_lifecycle_days_remaining <= ${Math.min(...thresholds)}`;
         }
 
         async function openSubscribeModal() {
@@ -1830,6 +1911,75 @@
                     feedback.className = 'alert alert-success py-2 small mb-0 mt-2';
                     feedback.textContent = data.message || 'Check your inbox to confirm your subscription!';
                     emailInput.value = '';
+                }
+            } catch (err) {
+                feedback.className = 'alert alert-danger py-2 small mb-0 mt-2';
+                feedback.textContent = 'Network error. Please try again.';
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function updateWebhookBadge() {
+            const url = (document.getElementById('subWebhookUrl')?.value || '').trim().toLowerCase();
+            const badge = document.getElementById('webhookDetectedBadge');
+            if (!badge) return;
+            if (url.includes('hooks.slack.com') || url.includes('hooks.slack-gov.com')) {
+                badge.innerHTML = '<i class="bi bi-slack text-info me-1"></i>Slack';
+            } else if (url.includes('discord.com/api/webhooks') || url.includes('discordapp.com/api/webhooks')) {
+                badge.innerHTML = '<i class="bi bi-discord text-primary me-1"></i>Discord';
+            } else if (url.includes('.webhook.office.com') || url.includes('.logic.azure.com') || url.includes('.environment.api.powerplatform.com')) {
+                badge.innerHTML = '<i class="bi bi-microsoft-teams text-info me-1"></i>Teams';
+            } else {
+                badge.innerHTML = '<i class="bi bi-link-45deg"></i>';
+            }
+        }
+
+        async function submitWebhookSubscription(e) {
+            e.preventDefault();
+            const urlInput = document.getElementById('subWebhookUrl');
+            const labelInput = document.getElementById('subWebhookLabel');
+            const btn = document.getElementById('subWebhookBtn');
+            const feedback = document.getElementById('subWebhookFeedback');
+            const webhookUrl = (urlInput.value || '').trim();
+            if (!webhookUrl) return;
+
+            btn.disabled = true;
+            feedback.className = 'alert d-none py-2 small mb-0 mt-2';
+
+            try {
+                const resp = await fetch('/api/webhooks/subscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        webhook_url: webhookUrl,
+                        label: (labelInput.value || '').trim(),
+                        items: getSelectedSubItems(),
+                        thresholds: getSelectedSubThresholds()
+                    })
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) {
+                    feedback.className = 'alert alert-danger py-2 small mb-0 mt-2';
+                    feedback.textContent = data.error || 'Could not connect webhook.';
+                } else {
+                    feedback.className = 'alert alert-success py-2 small mb-0 mt-2';
+                    feedback.replaceChildren();
+                    const msgSpan = document.createElement('span');
+                    msgSpan.textContent = (data.message || 'Webhook connected!') + ' ';
+                    feedback.appendChild(msgSpan);
+                    if (data.manage_url) {
+                        const a = document.createElement('a');
+                        a.href = data.manage_url;
+                        a.target = '_blank';
+                        a.rel = 'noopener noreferrer';
+                        a.className = 'alert-link';
+                        a.textContent = 'Manage / Remove link';
+                        feedback.appendChild(a);
+                    }
+                    urlInput.value = '';
+                    labelInput.value = '';
+                    updateWebhookBadge();
                 }
             } catch (err) {
                 feedback.className = 'alert alert-danger py-2 small mb-0 mt-2';

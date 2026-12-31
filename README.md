@@ -142,12 +142,17 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 | `/api/chat` | `POST` | Lifecycle Advisor chat endpoint (SSE streaming) |
 | `/calendar.ics` | `GET` | Live subscribable Webcal (`webcal://`) iCalendar feed (`?items=RHEL:8,OCP:4.22&alarms=120,90,60,30`) |
 | `/feed.xml`, `/atom.xml` | `GET` | Atom 1.0 milestone feed for Slack `/feed subscribe`, MS Teams, and RSS readers |
+| `/metrics` | `GET` | Prometheus text exposition metrics (`rh_lifecycle_days_remaining`, filterable via `?items=` / `?products=`) |
+| `/api/expiring` | `GET` | JSON list of versions expiring within `?days=120` (for Ansible, CI, or scripts) |
 | `/api/alerts/config` | `GET` | Public alert configuration status (`email_enabled`, `store`) |
 | `/api/alerts/subscribe` | `POST` | Subscribe email to lifecycle alerts (double opt-in via Resend) |
 | `/alerts/verify` | `GET` | Confirm double opt-in email subscription |
-| `/alerts/manage` | `GET` | Token-authenticated alert preferences UI |
-| `/alerts/unsubscribe` | `GET`, `POST` | One-click unsubscribe (supports RFC 8058 POST) |
-| `/api/alerts/dispatch` | `POST` | Trigger daily alert digest dispatch (requires `ALERT_DISPATCH_SECRET`) |
+| `/alerts/manage` | `GET` | Token-authenticated email alert preferences UI |
+| `/alerts/unsubscribe` | `GET`, `POST` | One-click email unsubscribe (supports RFC 8058 POST) |
+| `/api/webhooks/subscribe` | `POST` | Register & verify a Slack, Microsoft Teams, or Discord webhook URL |
+| `/webhooks/manage` | `GET` | Token-authenticated webhook preferences & removal UI |
+| `/webhooks/unsubscribe` | `GET`, `POST` | One-click webhook removal |
+| `/api/alerts/dispatch` | `POST` | Trigger daily email + webhook alert dispatch (requires `ALERT_DISPATCH_SECRET`) |
 | `/health` | `GET`, `HEAD` | Health check — returns `{"status": "ok"}` |
 | `/robots.txt` | `GET` | Web crawler rules |
 
@@ -158,14 +163,15 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 ```text
 rh-lifecycle-summary/
 ├── .github/workflows/
-│   ├── dispatch-alerts.yml         # Daily cron trigger for email alert dispatch
+│   ├── dispatch-alerts.yml         # Daily cron trigger for email + webhook alert dispatch
 │   ├── release-latest.yml          # Build & push :latest to GHCR on main
 │   └── release.yml                 # Tagged release build
 ├── templates/
 │   └── index.html                  # Jinja2 dashboard UI (inline JS/CSS)
-├── app.py                          # FastAPI backend, feeds, chat & alert routes
+├── app.py                          # FastAPI backend, feeds, metrics, chat & alert routes
 ├── alerts_store.py                 # Turso HTTP (/v2/pipeline) + local SQLite store
 ├── email_sender.py                 # Resend HTTPS email sender (verification & digests)
+├── webhook_sender.py               # Slack, MS Teams & Discord webhook sender (SSRF-allowlisted)
 ├── azure_token_refresh.py          # Azure OAuth2 client credentials token manager
 ├── Dockerfile                      # Container build
 ├── podman-compose.yaml             # Production compose config

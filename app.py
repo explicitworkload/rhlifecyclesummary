@@ -31,6 +31,12 @@ from email_sender import (
     send_manage_link_email,
     send_verification_email,
 )
+from webhook_sender import (
+    mask_webhook_url,
+    send_webhook_digest,
+    send_webhook_welcome,
+    validate_and_detect_webhook,
+)
 
 # 1. Initialize App & Logger
 app = FastAPI(title="Red Hat Product Life Cycle Dashboard")
@@ -501,7 +507,7 @@ For cross-product compatibility questions where the product's API record does NO
 When recommending a version: compare each version's Full Support End date against today ({today}). A version is in Full Support ONLY if its Full Support End date is IN THE FUTURE (after {today}). Recommend the latest version whose Full Support End is after today. NEVER recommend a version whose Full Support has already ended — even if it still has Maintenance or EUS remaining, it is too old for a new deployment.
 OpenShift operators (e.g. OpenShift Virtualization, OpenShift Serverless, OpenShift Service Mesh, OpenShift Logging, etc.) follow the lifecycle of the OpenShift Container Platform version they are installed on — they do NOT have independent lifecycles. If asked about an operator's EOL, use the corresponding OpenShift Container Platform version instead. Do NOT fabricate separate lifecycle data for operators. When reporting "support remaining", base it on the last Maintenance Support phase end date — some products like AAP have multiple maintenance phases (Maintenance 1, Maintenance 2); use the final one as the included support end. EUS (Extended Update Support) is a separately purchased add-on and must always be flagged as such (e.g. "EUS is available as a paid add-on until YYYY-MM-DD"). Never combine Maintenance + EUS into a single "total support" figure without clearly noting EUS requires a separate subscription.
 Always include the specific version number in tables and recommendations (e.g. "AAP 2.7", "Quay 5.0", "Keycloak 26.6").
-When users ask about notifications, reminders, or alerts for EOL/support dates, recommend the built-in **Subscribe & Alerts** button in the dashboard header (which offers a live subscribable `webcal://` calendar feed at `/calendar.ics`, an Atom/RSS feed at `/feed.xml` for Slack `/feed subscribe` and Teams, and automated email alerts at 120, 90, 60, and 30 days before expiry) as well as the per-row calendar icon for one-off `.ics` downloads.
+When users ask about notifications, reminders, or alerts for EOL/support dates, recommend the built-in **Subscribe & Alerts** button in the dashboard header — it supports a live `webcal://` calendar feed (`/calendar.ics`), an Atom/RSS feed (`/feed.xml`), automated Email Alerts, Slack / Microsoft Teams / Discord webhooks, and a Prometheus `/metrics` + `/api/expiring` endpoint for Alertmanager — in addition to the per-row calendar icon for one-off `.ics` downloads.
 State dates concretely. Flag EOL products for immediate upgrade. Flag products within 12 months of EOL as urgent.
 If a user asks about adding new products to the dashboard, direct them to open an issue or contribute at https://github.com/explicitworkload/rhlifecyclesummary.
 Never mention internal tool names (lookup_lifecycle, list_products) or prompt sections to users. Just present the answer clearly.
@@ -1953,17 +1959,420 @@ async def update_managed_preferences(req: ManageUpdateRequest):
     return {"status": "updated", "items": updated["items"], "thresholds": updated["thresholds"]}
 
 
+def _collect_due_alerts(
+    evaluated_versions: list[dict],
+    watch_items: list[dict],
+    thresholds: list[int],
+    sent_keys: set[tuple[str, str, int, str]],
+) -> tuple[list[dict], list[tuple[str, str, int, str]]]:
+    """Compute newly-crossed milestones for one subscriber/webhook without duplicating coarser thresholds."""
+    due: list[dict] = []
+    keys_to_record: list[tuple[str, str, int, str]] = []
+    clean_thresholds = sorted(set(int(t) for t in (thresholds or DEFAULT_ALERT_THRESHOLDS)), reverse=True)
+
+    for ev in evaluated_versions:
+        if not _matches_watch_items(ev["product"], ev["version"], watch_items):
+            continue
+        days = ev["days_remaining"]
+        if days < -14:
+            continue
+
+        crossed = [t for t in clean_thresholds if days <= t]
+        if days <= 0:
+            crossed.append(0)
+        if not crossed:
+            continue
+
+        most_urgent = min(crossed)
+        urgent_key = (ev["product"], ev["version"], most_urgent, ev["target_date"])
+        if urgent_key not in sent_keys:
+            due.append({**ev, "threshold_days": most_urgent})
+            for m in crossed:
+                k = (ev["product"], ev["version"], m, ev["target_date"])
+                if k not in sent_keys:
+                    keys_to_record.append(k)
+
+    due.sort(key=lambda a: (a["days_remaining"], a["product"], a["version"]))
+    return due, keys_to_record
+
+
+def _prom_escape(val: str) -> str:
+    return (val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+@app.get("/metrics")
+async def get_prometheus_metrics(
+    items: Optional[str] = None,
+    products: Optional[str] = None,
+):
+    """Prometheus text exposition endpoint for OpenShift Monitoring / Prometheus + Alertmanager.
+
+    Supports optional `?items=RHEL:8,OCP:4.22` or `?products=RHEL,OCP` filtering.
+    """
+    all_products = await _get_all_lifecycle_data()
+    watch_items = _parse_watch_items_from_params(items, products)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    lines = [
+        "# HELP rh_lifecycle_days_remaining Days remaining until included support end date (negative means past expiry).",
+        "# TYPE rh_lifecycle_days_remaining gauge",
+    ]
+    expiring_120_count = 0
+    matched_products: set[str] = set()
+
+    for prod in all_products:
+        prod_name = prod["product_name"]
+        for v in prod.get("versions", []):
+            ver_name = v.get("name", "")
+            if not _matches_watch_items(prod_name, ver_name, watch_items):
+                continue
+            status, target_date, days_remaining = _determine_version_status_and_expiry(v, today_str)
+            if days_remaining is None or not target_date:
+                continue
+            matched_products.add(prod_name)
+            if 0 <= days_remaining <= 120:
+                expiring_120_count += 1
+            labels = (
+                f'product="{_prom_escape(prod_name)}",'
+                f'version="{_prom_escape(ver_name)}",'
+                f'phase="{_prom_escape(status)}",'
+                f'expiry_date="{_prom_escape(target_date)}"'
+            )
+            lines.append(f"rh_lifecycle_days_remaining{{{labels}}} {days_remaining}")
+
+    lines.extend(
+        [
+            "# HELP rh_lifecycle_products_tracked Number of Red Hat products included in this scrape.",
+            "# TYPE rh_lifecycle_products_tracked gauge",
+            f"rh_lifecycle_products_tracked {len(matched_products)}",
+            "# HELP rh_lifecycle_versions_expiring_120d Active product versions expiring within 120 days.",
+            "# TYPE rh_lifecycle_versions_expiring_120d gauge",
+            f"rh_lifecycle_versions_expiring_120d {expiring_120_count}",
+            "# HELP rh_lifecycle_scrape_timestamp_seconds Unix timestamp of this metrics response.",
+            "# TYPE rh_lifecycle_scrape_timestamp_seconds gauge",
+            f"rh_lifecycle_scrape_timestamp_seconds {int(time.time())}",
+        ]
+    )
+
+    body = "\n".join(lines) + "\n"
+    return Response(
+        content=body,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@app.get("/api/expiring")
+async def get_expiring_versions_json(
+    days: int = 120,
+    include_eol: bool = False,
+    items: Optional[str] = None,
+    products: Optional[str] = None,
+):
+    """JSON endpoint listing Red Hat product versions expiring within `days` (default 120)."""
+    clamped_days = max(1, min(int(days), 3650))
+    all_products = await _get_all_lifecycle_data()
+    watch_items = _parse_watch_items_from_params(items, products)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    expiring: list[dict] = []
+    for prod in all_products:
+        prod_name = prod["product_name"]
+        for v in prod.get("versions", []):
+            ver_name = v.get("name", "")
+            if not _matches_watch_items(prod_name, ver_name, watch_items):
+                continue
+            status, target_date, days_remaining = _determine_version_status_and_expiry(v, today_str)
+            if not target_date or days_remaining is None:
+                continue
+            if days_remaining > clamped_days:
+                continue
+            if not include_eol and days_remaining < 0:
+                continue
+            expiring.append(
+                {
+                    "product": prod_name,
+                    "version": ver_name,
+                    "status": status,
+                    "expiry_date": target_date,
+                    "days_remaining": days_remaining,
+                    "official_link": prod.get("official_link"),
+                }
+            )
+
+    expiring.sort(key=lambda x: (x["days_remaining"], x["product"], x["version"]))
+    return JSONResponse(
+        content={
+            "date": today_str,
+            "days_threshold": clamped_days,
+            "count": len(expiring),
+            "expiring": expiring,
+        },
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+class WebhookSubscribeRequest(BaseModel):
+    webhook_url: str
+    label: str = ""
+    items: list = []
+    thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+
+
+@app.post("/api/webhooks/subscribe")
+async def subscribe_webhook(req: WebhookSubscribeRequest, request: Request):
+    """Register a Slack, Microsoft Teams, or Discord webhook and send a live welcome message."""
+    ip = _client_ip(request)
+    now = time.monotonic()
+    recent = [ts for ts in _SUBSCRIBE_HITS[ip] if now - ts < _SUBSCRIBE_RATE_WINDOW]
+    if len(recent) >= _SUBSCRIBE_RATE_LIMIT:
+        return JSONResponse(
+            status_code=429,
+            content={"error": "Too many requests. Please wait a minute and try again."},
+        )
+    recent.append(now)
+    _SUBSCRIBE_HITS[ip] = recent
+
+    channel_type, err = validate_and_detect_webhook(req.webhook_url)
+    if err or not channel_type:
+        return JSONResponse(status_code=400, content={"error": err or "Invalid webhook URL."})
+
+    items = _normalize_watch_items(req.items)
+    thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    base_url = _request_base_url(request)
+
+    try:
+        sub, created = await alerts_store.upsert_webhook_subscription(
+            channel_type=channel_type,
+            webhook_url=req.webhook_url,
+            items=items,
+            thresholds=thresholds,
+            label=req.label,
+        )
+    except Exception as e:
+        logger.error(f"[webhook] store error: {type(e).__name__}: {e}")
+        return JSONResponse(status_code=500, content={"error": "Could not save webhook subscription."})
+
+    try:
+        await send_webhook_welcome(sub, base_url=base_url)
+    except Exception as e:
+        if created:
+            try:
+                await alerts_store.delete_webhook_by_manage_token(sub["manage_token"])
+            except Exception:
+                pass
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"Could not deliver test message to webhook: {e}"},
+        )
+
+    channel_label = {"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams"}[channel_type]
+    manage_url = f"{base_url}/webhooks/manage?token={sub['manage_token']}"
+    return {
+        "status": "created" if created else "updated",
+        "channel_type": channel_type,
+        "masked_url": mask_webhook_url(sub["webhook_url"]),
+        "manage_url": manage_url,
+        "message": f"{channel_label} webhook verified and connected! A confirmation card was posted to your channel.",
+    }
+
+
+@app.api_route("/webhooks/unsubscribe", methods=["GET", "POST"], response_class=HTMLResponse)
+async def unsubscribe_webhook(request: Request, token: str = ""):
+    deleted = await alerts_store.delete_webhook_by_manage_token(token.strip())
+    if request.method == "POST":
+        return PlainTextResponse("Removed" if deleted else "Not found", status_code=200 if deleted else 404)
+    if not deleted:
+        return _render_alert_status_page(
+            "Webhook Not Found",
+            "Webhook not found",
+            "<p>This webhook has already been removed or the link is invalid.</p>",
+            is_error=True,
+        )
+    return _render_alert_status_page(
+        "Webhook Removed",
+        "Webhook subscription removed",
+        "<p>This webhook URL and its alert history have been permanently deleted.</p>",
+    )
+
+
+@app.get("/webhooks/manage", response_class=HTMLResponse)
+async def manage_webhook_page(token: str = ""):
+    sub = await alerts_store.get_webhook_by_manage_token(token.strip())
+    if not sub:
+        return _render_alert_status_page(
+            "Invalid Manage Link",
+            "Webhook link not found",
+            "<p>This link is invalid or the webhook was already removed.</p>",
+            is_error=True,
+        )
+    all_products = list(PRODUCTS_CONFIG.keys())
+    selected_json = json.dumps(sub["items"])
+    thresholds_json = json.dumps(sub["thresholds"])
+    products_json = json.dumps(all_products)
+    safe_token = html_escape(sub["manage_token"])
+    channel_label = {"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams"}.get(sub["channel_type"], sub["channel_type"])
+    safe_target = html_escape(f"{channel_label} ({mask_webhook_url(sub['webhook_url'])})")
+
+    html = f"""<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Manage Webhook Alerts — Red Hat Product Lifecycle Dashboard</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <style>
+    body {{ background-color: #121519; color: #f8f9fa; padding: 2rem 1rem; }}
+    .manage-card {{ max-width: 680px; margin: 0 auto; background: #1e2228; border: 1px solid #343a40; border-top: 4px solid #ee0000; border-radius: 12px; padding: 1.75rem; }}
+  </style>
+</head>
+<body>
+  <div class="manage-card">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <h1 class="h4 mb-0"><i class="bi bi-broadcast text-danger me-2"></i>Webhook Alert Preferences</h1>
+      <a href="/" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>Dashboard</a>
+    </div>
+    <p class="small text-secondary mb-3">Connected target: <strong class="text-light">{safe_target}</strong></p>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Reminder Lead Times</label>
+      <div class="d-flex gap-3 flex-wrap" id="thresholdChecks">
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="120" id="t120"><label class="form-check-label small" for="t120">120 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="90" id="t90"><label class="form-check-label small" for="t90">90 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="60" id="t60"><label class="form-check-label small" for="t60">60 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="30" id="t30"><label class="form-check-label small" for="t30">30 days</label></div>
+      </div>
+    </div>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Watched Products</label>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" id="watchAllCheck">
+        <label class="form-check-label small fw-semibold" for="watchAllCheck">Watch all tracked Red Hat products</label>
+      </div>
+      <div id="productChecks" class="border border-secondary rounded p-2 bg-dark" style="max-height:280px;overflow-y:auto;"></div>
+    </div>
+
+    <div id="manageMsg" class="alert d-none py-2 small"></div>
+
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-4">
+      <a href="/webhooks/unsubscribe?token={safe_token}" class="btn btn-outline-danger btn-sm" onclick="return confirm('Remove this webhook permanently?');">
+        <i class="bi bi-trash me-1"></i>Remove Webhook
+      </a>
+      <button type="button" class="btn btn-danger btn-sm px-4" onclick="savePreferences()" id="saveBtn">
+        <i class="bi bi-check-lg me-1"></i>Save Changes
+      </button>
+    </div>
+  </div>
+  <script>
+    const TOKEN = {json.dumps(sub["manage_token"])};
+    const ALL_PRODUCTS = {products_json};
+    const INITIAL_ITEMS = {selected_json};
+    const INITIAL_THRESHOLDS = {thresholds_json};
+
+    const watchAllCheck = document.getElementById('watchAllCheck');
+    const productChecks = document.getElementById('productChecks');
+
+    INITIAL_THRESHOLDS.forEach(t => {{
+      const el = document.getElementById('t' + t);
+      if (el) el.checked = true;
+    }});
+
+    const watchedMap = new Map();
+    INITIAL_ITEMS.forEach(i => {{
+      const existing = watchedMap.get(i.product) || [];
+      existing.push(i.version);
+      watchedMap.set(i.product, existing);
+    }});
+
+    watchAllCheck.checked = INITIAL_ITEMS.length === 0;
+    ALL_PRODUCTS.forEach((p, idx) => {{
+      const vers = watchedMap.get(p);
+      const isChecked = !!vers;
+      const verNote = vers && !vers.includes('*') ? ` (versions: ${{vers.join(', ')}})` : '';
+      const row = document.createElement('div');
+      row.className = 'form-check mb-1';
+      row.innerHTML = `<input class="form-check-input prod-check" type="checkbox" id="p${{idx}}" value="${{p.replace(/"/g, '&quot;')}}" ${{isChecked ? 'checked' : ''}}>
+        <label class="form-check-label small" for="p${{idx}}">${{p}}${{verNote}}</label>`;
+      productChecks.appendChild(row);
+    }});
+
+    function syncDisabled() {{
+      productChecks.style.opacity = watchAllCheck.checked ? '0.45' : '1';
+      productChecks.querySelectorAll('input').forEach(i => i.disabled = watchAllCheck.checked);
+    }}
+    watchAllCheck.addEventListener('change', syncDisabled);
+    syncDisabled();
+
+    async function savePreferences() {{
+      const btn = document.getElementById('saveBtn');
+      const msg = document.getElementById('manageMsg');
+      const thresholds = [...document.querySelectorAll('#thresholdChecks input:checked')].map(i => Number(i.value));
+      if (!thresholds.length) {{
+        msg.className = 'alert alert-warning py-2 small';
+        msg.textContent = 'Select at least one reminder threshold.';
+        return;
+      }}
+      let items = [];
+      if (!watchAllCheck.checked) {{
+        const checked = [...document.querySelectorAll('.prod-check:checked')].map(i => i.value);
+        checked.forEach(p => {{
+          const origVers = watchedMap.get(p);
+          if (origVers && origVers.length && !origVers.includes('*')) {{
+            origVers.forEach(v => items.push({{ product: p, version: v }}));
+          }} else {{
+            items.push({{ product: p, version: '*' }});
+          }}
+        }});
+      }}
+      btn.disabled = true;
+      try {{
+        const resp = await fetch('/api/webhooks/manage', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ token: TOKEN, items, thresholds }})
+        }});
+        const data = await resp.json();
+        if (!resp.ok) {{
+          msg.className = 'alert alert-danger py-2 small';
+          msg.textContent = data.error || 'Failed to save preferences.';
+        }} else {{
+          msg.className = 'alert alert-success py-2 small';
+          msg.textContent = 'Webhook preferences saved!';
+        }}
+      }} catch (e) {{
+        msg.className = 'alert alert-danger py-2 small';
+        msg.textContent = 'Network error. Please try again.';
+      }} finally {{
+        btn.disabled = false;
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
+@app.post("/api/webhooks/manage")
+async def update_managed_webhook(req: ManageUpdateRequest):
+    items = _normalize_watch_items(req.items)
+    thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    updated = await alerts_store.update_webhook_by_manage_token(req.token.strip(), items, thresholds)
+    if not updated:
+        return JSONResponse(status_code=404, content={"error": "Webhook subscription not found."})
+    return {"status": "updated", "items": updated["items"], "thresholds": updated["thresholds"]}
+
+
 @app.post("/api/alerts/dispatch")
 async def dispatch_due_alerts(request: Request):
-    """Evaluate all verified subscribers against live Red Hat lifecycle dates and send due digest emails.
+    """Evaluate all verified email subscribers AND registered webhooks against live Red Hat lifecycle dates.
 
     Intended to be triggered once daily by Cron-Job.org or GitHub Actions with
     `Authorization: Bearer <ALERT_DISPATCH_SECRET>` (or `X-Dispatch-Secret`).
     """
     if not ALERT_DISPATCH_SECRET:
         return JSONResponse(status_code=503, content={"error": "ALERT_DISPATCH_SECRET is not configured."})
-    if not EMAIL_CONFIGURED:
-        return JSONResponse(status_code=503, content={"error": "RESEND_API_KEY is not configured."})
 
     auth_header = request.headers.get("Authorization", "")
     provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.headers.get("X-Dispatch-Secret", "").strip()
@@ -1974,7 +2383,6 @@ async def dispatch_due_alerts(request: Request):
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     base_url = _request_base_url(request)
 
-    # Pre-compute active/expiring status for every version once
     evaluated_versions: list[dict] = []
     for prod in all_products:
         for v in prod.get("versions", []):
@@ -1992,63 +2400,59 @@ async def dispatch_due_alerts(request: Request):
                 }
             )
 
-    subscribers = await alerts_store.list_verified_subscribers()
     emails_sent = 0
-    alerts_recorded = 0
+    email_alerts_recorded = 0
+    webhooks_sent = 0
+    webhook_alerts_recorded = 0
     errors: list[str] = []
 
+    # 1. Dispatch to verified email subscribers (when Resend is configured)
+    subscribers = await alerts_store.list_verified_subscribers() if EMAIL_CONFIGURED else []
     for sub in subscribers:
         try:
             sent_keys = await alerts_store.get_sent_alert_keys(sub["id"])
-            thresholds = sorted(set(int(t) for t in (sub.get("thresholds") or DEFAULT_ALERT_THRESHOLDS)), reverse=True)
-            due_for_email: list[dict] = []
-            keys_to_record: list[tuple[str, str, int, str]] = []
-
-            for ev in evaluated_versions:
-                if not _matches_watch_items(ev["product"], ev["version"], sub["items"]):
-                    continue
-                days = ev["days_remaining"]
-                # Skip versions that went EOL more than 14 days ago
-                if days < -14:
-                    continue
-
-                crossed = [t for t in thresholds if days <= t]
-                if days <= 0:
-                    crossed.append(0)
-                if not crossed:
-                    continue
-
-                # Pick the most urgent (smallest) crossed milestone; if it hasn't been sent yet,
-                # notify once and mark all coarser crossed milestones as covered too.
-                most_urgent = min(crossed)
-                urgent_key = (ev["product"], ev["version"], most_urgent, ev["target_date"])
-                if urgent_key not in sent_keys:
-                    due_for_email.append({**ev, "threshold_days": most_urgent})
-                    for m in crossed:
-                        k = (ev["product"], ev["version"], m, ev["target_date"])
-                        if k not in sent_keys:
-                            keys_to_record.append(k)
-
-            if not due_for_email:
+            due, keys_to_record = _collect_due_alerts(
+                evaluated_versions, sub["items"], sub.get("thresholds"), sent_keys
+            )
+            if not due:
                 continue
-
-            due_for_email.sort(key=lambda a: (a["days_remaining"], a["product"], a["version"]))
-            await send_alert_digest_email(sub, due_for_email, today_str, base_url=base_url)
+            await send_alert_digest_email(sub, due, today_str, base_url=base_url)
             await alerts_store.record_sent_alerts(sub["id"], keys_to_record)
             emails_sent += 1
-            alerts_recorded += len(keys_to_record)
+            email_alerts_recorded += len(keys_to_record)
         except Exception as e:
-            logger.error(f"[alerts] dispatch failed for {sub.get('id')}: {type(e).__name__}: {e}")
-            errors.append(f"{sub.get('id')}: {type(e).__name__}")
+            logger.error(f"[alerts] email dispatch failed for {sub.get('id')}: {type(e).__name__}: {e}")
+            errors.append(f"email:{sub.get('id')}: {type(e).__name__}")
+
+    # 2. Dispatch to registered Slack / Microsoft Teams / Discord webhooks
+    webhooks = await alerts_store.list_webhook_subscriptions()
+    for wh in webhooks:
+        try:
+            sent_keys = await alerts_store.get_sent_webhook_alert_keys(wh["id"])
+            due, keys_to_record = _collect_due_alerts(
+                evaluated_versions, wh["items"], wh.get("thresholds"), sent_keys
+            )
+            if not due:
+                continue
+            await send_webhook_digest(wh, due, today_str, base_url=base_url)
+            await alerts_store.record_sent_webhook_alerts(wh["id"], keys_to_record)
+            webhooks_sent += 1
+            webhook_alerts_recorded += len(keys_to_record)
+        except Exception as e:
+            logger.error(f"[alerts] webhook dispatch failed for {wh.get('id')}: {type(e).__name__}: {e}")
+            errors.append(f"webhook:{wh.get('id')}: {type(e).__name__}")
 
     logger.info(
-        f"[alerts] dispatch complete — subscribers={len(subscribers)} emails_sent={emails_sent} "
-        f"alerts_recorded={alerts_recorded} errors={len(errors)}"
+        f"[alerts] dispatch complete — emails={emails_sent}/{len(subscribers)} "
+        f"webhooks={webhooks_sent}/{len(webhooks)} errors={len(errors)}"
     )
     return {
         "date": today_str,
         "subscribers_checked": len(subscribers),
         "emails_sent": emails_sent,
-        "alerts_recorded": alerts_recorded,
+        "alerts_recorded": email_alerts_recorded,
+        "webhooks_checked": len(webhooks),
+        "webhooks_sent": webhooks_sent,
+        "webhook_alerts_recorded": webhook_alerts_recorded,
         "errors": errors,
     }

@@ -50,8 +50,33 @@ SCHEMA_STATEMENTS = [
         PRIMARY KEY (subscriber_id, product, version, threshold_days, target_date)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+        id TEXT PRIMARY KEY,
+        channel_type TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        webhook_url TEXT UNIQUE NOT NULL,
+        items_json TEXT NOT NULL,
+        thresholds_json TEXT NOT NULL,
+        manage_token TEXT UNIQUE NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sent_webhook_alerts (
+        webhook_id TEXT NOT NULL,
+        product TEXT NOT NULL,
+        version TEXT NOT NULL,
+        threshold_days INTEGER NOT NULL,
+        target_date TEXT NOT NULL,
+        sent_at TEXT NOT NULL,
+        PRIMARY KEY (webhook_id, product, version, threshold_days, target_date)
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_subscribers_verify_token ON subscribers (verify_token)",
     "CREATE INDEX IF NOT EXISTS idx_subscribers_manage_token ON subscribers (manage_token)",
+    "CREATE INDEX IF NOT EXISTS idx_webhooks_manage_token ON webhook_subscriptions (manage_token)",
 ]
 
 _schema_initialized = False
@@ -400,3 +425,207 @@ async def record_sent_alerts(
         for product, version, threshold_days, target_date in alerts
     ]
     await _run_statements(stmts)
+
+
+def _row_to_webhook(row: dict) -> dict:
+    try:
+        items = json.loads(row.get("items_json") or "[]")
+    except json.JSONDecodeError:
+        items = []
+    try:
+        thresholds = json.loads(row.get("thresholds_json") or "[120, 90, 60, 30]")
+    except json.JSONDecodeError:
+        thresholds = [120, 90, 60, 30]
+    return {
+        "id": row["id"],
+        "channel_type": row["channel_type"],
+        "label": row.get("label") or "",
+        "webhook_url": row["webhook_url"],
+        "items": items,
+        "thresholds": thresholds,
+        "manage_token": row["manage_token"],
+        "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at"),
+    }
+
+
+async def upsert_webhook_subscription(
+    channel_type: str,
+    webhook_url: str,
+    items: list[dict],
+    thresholds: list[int],
+    label: str = "",
+) -> tuple[dict, bool]:
+    """Create or update a webhook subscription. Returns `(webhook_dict, created)`."""
+    await ensure_schema()
+    clean_url = webhook_url.strip()
+    clean_label = (label or "").strip()[:80]
+    items_json = json.dumps(items, separators=(",", ":"))
+    clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
+    thresholds_json = json.dumps(clean_thresholds)
+    now = _now_iso()
+
+    existing_rows = (
+        await _run_statements(
+            [("SELECT * FROM webhook_subscriptions WHERE webhook_url = ?", [clean_url])]
+        )
+    )[0]
+    if existing_rows:
+        existing = _row_to_webhook(existing_rows[0])
+        await _run_statements(
+            [
+                (
+                    """
+                    UPDATE webhook_subscriptions
+                    SET channel_type = ?, label = ?, items_json = ?, thresholds_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    [channel_type, clean_label or existing["label"], items_json, thresholds_json, now, existing["id"]],
+                )
+            ]
+        )
+        existing["channel_type"] = channel_type
+        existing["label"] = clean_label or existing["label"]
+        existing["items"] = items
+        existing["thresholds"] = clean_thresholds
+        existing["updated_at"] = now
+        return existing, False
+
+    sub_id = str(uuid.uuid4())
+    manage_token = secrets.token_urlsafe(24)
+    await _run_statements(
+        [
+            (
+                """
+                INSERT INTO webhook_subscriptions (
+                    id, channel_type, label, webhook_url, items_json,
+                    thresholds_json, manage_token, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    sub_id,
+                    channel_type,
+                    clean_label,
+                    clean_url,
+                    items_json,
+                    thresholds_json,
+                    manage_token,
+                    now,
+                    now,
+                ],
+            )
+        ]
+    )
+    return (
+        {
+            "id": sub_id,
+            "channel_type": channel_type,
+            "label": clean_label,
+            "webhook_url": clean_url,
+            "items": items,
+            "thresholds": clean_thresholds,
+            "manage_token": manage_token,
+            "created_at": now,
+            "updated_at": now,
+        },
+        True,
+    )
+
+
+async def get_webhook_by_manage_token(token: str) -> Optional[dict]:
+    await ensure_schema()
+    if not token:
+        return None
+    rows = (
+        await _run_statements(
+            [("SELECT * FROM webhook_subscriptions WHERE manage_token = ?", [token])]
+        )
+    )[0]
+    return _row_to_webhook(rows[0]) if rows else None
+
+
+async def update_webhook_by_manage_token(
+    token: str, items: list[dict], thresholds: list[int]
+) -> Optional[dict]:
+    await ensure_schema()
+    sub = await get_webhook_by_manage_token(token)
+    if not sub:
+        return None
+    items_json = json.dumps(items, separators=(",", ":"))
+    clean_thresholds = sorted(set(int(t) for t in thresholds), reverse=True)
+    thresholds_json = json.dumps(clean_thresholds)
+    now = _now_iso()
+    await _run_statements(
+        [
+            (
+                "UPDATE webhook_subscriptions SET items_json = ?, thresholds_json = ?, updated_at = ? WHERE id = ?",
+                [items_json, thresholds_json, now, sub["id"]],
+            )
+        ]
+    )
+    sub["items"] = items
+    sub["thresholds"] = clean_thresholds
+    sub["updated_at"] = now
+    return sub
+
+
+async def delete_webhook_by_manage_token(token: str) -> bool:
+    await ensure_schema()
+    sub = await get_webhook_by_manage_token(token)
+    if not sub:
+        return False
+    await _run_statements(
+        [
+            ("DELETE FROM sent_webhook_alerts WHERE webhook_id = ?", [sub["id"]]),
+            ("DELETE FROM webhook_subscriptions WHERE id = ?", [sub["id"]]),
+        ]
+    )
+    return True
+
+
+async def list_webhook_subscriptions() -> list[dict]:
+    await ensure_schema()
+    rows = (
+        await _run_statements([("SELECT * FROM webhook_subscriptions", [])])
+    )[0]
+    return [_row_to_webhook(r) for r in rows]
+
+
+async def get_sent_webhook_alert_keys(webhook_id: str) -> set[tuple[str, str, int, str]]:
+    await ensure_schema()
+    rows = (
+        await _run_statements(
+            [
+                (
+                    "SELECT product, version, threshold_days, target_date FROM sent_webhook_alerts WHERE webhook_id = ?",
+                    [webhook_id],
+                )
+            ]
+        )
+    )[0]
+    return {
+        (r["product"], r["version"], int(r["threshold_days"]), r["target_date"])
+        for r in rows
+    }
+
+
+async def record_sent_webhook_alerts(
+    webhook_id: str, alerts: list[tuple[str, str, int, str]]
+) -> None:
+    if not alerts:
+        return
+    await ensure_schema()
+    now = _now_iso()
+    stmts = [
+        (
+            """
+            INSERT OR IGNORE INTO sent_webhook_alerts
+                (webhook_id, product, version, threshold_days, target_date, sent_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [webhook_id, product, version, int(threshold_days), target_date, now],
+        )
+        for product, version, threshold_days, target_date in alerts
+    ]
+    await _run_statements(stmts)
+
