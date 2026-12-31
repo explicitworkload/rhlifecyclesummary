@@ -1,15 +1,19 @@
 import asyncio
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from difflib import get_close_matches
+import hmac
+from html import escape as html_escape
 import json
 import logging
 import os
 import re
 import time
+from xml.sax.saxutils import escape as xml_escape
 
 from typing import Optional
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import httpx
@@ -18,6 +22,15 @@ import traceback
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from azure_token_refresh import AZURE_CONFIGURED, DEPLOYMENT as AZURE_DEPLOYMENT, get_token as azure_get_token, get_chat_url as azure_get_chat_url, start_background_refresh as azure_start_refresh
+import alerts_store
+from email_sender import (
+    APP_BASE_URL,
+    EMAIL_CONFIGURED,
+    EMAIL_FROM,
+    send_alert_digest_email,
+    send_manage_link_email,
+    send_verification_email,
+)
 
 # 1. Initialize App & Logger
 app = FastAPI(title="Red Hat Product Life Cycle Dashboard")
@@ -368,9 +381,20 @@ async def fetch_product_data(client: httpx.AsyncClient, product_name: str, confi
         return None
     
 
-@app.get("/api/data")
-async def get_lifecycle_data(t: Optional[str] = None):
-    async with httpx.AsyncClient(timeout=10.0) as client:
+_ALL_PRODUCTS_CACHE: dict = {"ts": 0.0, "products": []}
+_ALL_PRODUCTS_CACHE_TTL = 300.0  # 5 minutes
+
+
+async def _get_all_lifecycle_data(force: bool = False) -> list[dict]:
+    now = time.monotonic()
+    if (
+        not force
+        and _ALL_PRODUCTS_CACHE["products"]
+        and (now - _ALL_PRODUCTS_CACHE["ts"]) < _ALL_PRODUCTS_CACHE_TTL
+    ):
+        return _ALL_PRODUCTS_CACHE["products"]
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
         tasks = [
             fetch_product_data(client, prod_name, config)
             for prod_name, config in PRODUCTS_CONFIG.items()
@@ -378,6 +402,15 @@ async def get_lifecycle_data(t: Optional[str] = None):
         results = await asyncio.gather(*tasks)
 
     valid_results = [r for r in results if r is not None]
+    if valid_results:
+        _ALL_PRODUCTS_CACHE["ts"] = now
+        _ALL_PRODUCTS_CACHE["products"] = valid_results
+    return valid_results
+
+
+@app.get("/api/data")
+async def get_lifecycle_data(t: Optional[str] = None):
+    valid_results = await _get_all_lifecycle_data(force=(t is not None))
     payload = {"products": valid_results}
     
     # Set default cache headers
@@ -468,7 +501,7 @@ For cross-product compatibility questions where the product's API record does NO
 When recommending a version: compare each version's Full Support End date against today ({today}). A version is in Full Support ONLY if its Full Support End date is IN THE FUTURE (after {today}). Recommend the latest version whose Full Support End is after today. NEVER recommend a version whose Full Support has already ended — even if it still has Maintenance or EUS remaining, it is too old for a new deployment.
 OpenShift operators (e.g. OpenShift Virtualization, OpenShift Serverless, OpenShift Service Mesh, OpenShift Logging, etc.) follow the lifecycle of the OpenShift Container Platform version they are installed on — they do NOT have independent lifecycles. If asked about an operator's EOL, use the corresponding OpenShift Container Platform version instead. Do NOT fabricate separate lifecycle data for operators. When reporting "support remaining", base it on the last Maintenance Support phase end date — some products like AAP have multiple maintenance phases (Maintenance 1, Maintenance 2); use the final one as the included support end. EUS (Extended Update Support) is a separately purchased add-on and must always be flagged as such (e.g. "EUS is available as a paid add-on until YYYY-MM-DD"). Never combine Maintenance + EUS into a single "total support" figure without clearly noting EUS requires a separate subscription.
 Always include the specific version number in tables and recommendations (e.g. "AAP 2.7", "Quay 5.0", "Keycloak 26.6").
-When users ask about notifications, reminders, or alerts for EOL/support dates, always first recommend using the calendar export feature built into this dashboard — each product version row has a calendar icon that downloads an .ics file with reminder alerts at 120, 90, 60, and 30 days before expiry. Suggest this as the primary option before mentioning any other methods.
+When users ask about notifications, reminders, or alerts for EOL/support dates, recommend the built-in **Subscribe & Alerts** button in the dashboard header (which offers a live subscribable `webcal://` calendar feed at `/calendar.ics`, an Atom/RSS feed at `/feed.xml` for Slack `/feed subscribe` and Teams, and automated email alerts at 120, 90, 60, and 30 days before expiry) as well as the per-row calendar icon for one-off `.ics` downloads.
 State dates concretely. Flag EOL products for immediate upgrade. Flag products within 12 months of EOL as urgent.
 If a user asks about adding new products to the dashboard, direct them to open an issue or contribute at https://github.com/explicitworkload/rhlifecyclesummary.
 Never mention internal tool names (lookup_lifecycle, list_products) or prompt sections to users. Just present the answer clearly.
@@ -1184,3 +1217,838 @@ async def chat_endpoint(req: ChatRequest, request: Request):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# --- Live Webcal (/calendar.ics), Atom Feed (/feed.xml), and Email Alerts ---
+
+ALERT_DISPATCH_SECRET = os.environ.get("ALERT_DISPATCH_SECRET", "").strip()
+DEFAULT_ALERT_THRESHOLDS = [120, 90, 60, 30]
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+
+# Simple in-memory per-IP sliding window limiter for /api/alerts/subscribe
+_SUBSCRIBE_HITS: dict[str, list[float]] = defaultdict(list)
+_SUBSCRIBE_RATE_LIMIT = 6
+_SUBSCRIBE_RATE_WINDOW = 60.0
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("X-Forwarded-For")
+    return (
+        request.headers.get("X-Visitor-IP")
+        or request.headers.get("X-Real-IP")
+        or request.headers.get("CF-Connecting-IP")
+        or (xff.split(",")[0].strip() if xff else None)
+        or (request.client.host if request.client else "unknown")
+    )
+
+
+def _request_base_url(request: Request) -> str:
+    if APP_BASE_URL:
+        return APP_BASE_URL
+    proto = request.headers.get("X-Forwarded-Proto") or request.url.scheme
+    host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or request.url.netloc
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _slugify(val: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (val or "").lower()).strip("-") or "item"
+
+
+def _parse_thresholds(raw, default: Optional[list[int]] = None) -> list[int]:
+    fallback = list(default or DEFAULT_ALERT_THRESHOLDS)
+    if raw is None:
+        return fallback
+    tokens = raw.split(",") if isinstance(raw, str) else list(raw)
+    vals: set[int] = set()
+    for tok in tokens:
+        try:
+            n = int(str(tok).strip())
+            if 1 <= n <= 365:
+                vals.add(n)
+        except ValueError:
+            continue
+    return sorted(vals, reverse=True) if vals else fallback
+
+
+def _parse_watch_items_from_params(
+    items_param: Optional[str], products_param: Optional[str]
+) -> list[dict]:
+    """Parse `?items=RHEL:8,OCP:4.22,RHOAI:*` and/or `?products=RHEL,OCP` into canonical watch entries."""
+    result: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    if items_param:
+        for chunk in items_param.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if ":" in chunk:
+                raw_prod, raw_ver = chunk.rsplit(":", 1)
+                ver = raw_ver.strip() or "*"
+            else:
+                raw_prod, ver = chunk, "*"
+            prod = _resolve_product_alias(raw_prod)
+            key = (prod.lower(), ver)
+            if prod and key not in seen:
+                seen.add(key)
+                result.append({"product": prod, "version": ver})
+
+    if products_param:
+        for chunk in products_param.split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            prod = _resolve_product_alias(chunk)
+            key = (prod.lower(), "*")
+            if prod and key not in seen:
+                seen.add(key)
+                result.append({"product": prod, "version": "*"})
+
+    return result
+
+
+def _normalize_watch_items(raw_items: list) -> list[dict]:
+    result: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in raw_items or []:
+        if isinstance(entry, str):
+            for parsed in _parse_watch_items_from_params(entry, None):
+                key = (parsed["product"].lower(), parsed["version"])
+                if key not in seen:
+                    seen.add(key)
+                    result.append(parsed)
+        elif isinstance(entry, dict):
+            prod = _resolve_product_alias(str(entry.get("product") or ""))
+            ver = str(entry.get("version") or "*").strip() or "*"
+            key = (prod.lower(), ver)
+            if prod and key not in seen:
+                seen.add(key)
+                result.append({"product": prod, "version": ver})
+    return result
+
+
+def _matches_watch_items(product_name: str, version_name: str, watch_items: list[dict]) -> bool:
+    if not watch_items:
+        return True
+    p_low = product_name.lower()
+    for item in watch_items:
+        if item["product"].lower() == p_low:
+            if item["version"] == "*" or item["version"] == version_name:
+                return True
+    return False
+
+
+def _determine_version_status_and_expiry(v: dict, today_str: str) -> tuple[str, Optional[str], Optional[int]]:
+    """Mirror dashboard status calculation and extract active support expiry date + days remaining."""
+    pr = v.get("phase_ranges") or {}
+
+    def is_current(key: str) -> bool:
+        p = pr.get(key)
+        if not p:
+            return False
+        s, e = p.get("start"), p.get("end")
+        if s and e:
+            return s <= today_str <= e
+        if s:
+            return today_str >= s
+        if e:
+            return today_str <= e
+        return False
+
+    v_type = (v.get("type") or "").strip()
+    type_low = v_type.lower()
+    if "end of life" in type_low:
+        status = "End of Life"
+    elif "end of maintenance" in type_low:
+        status = "End of Maintenance"
+    elif any(is_current(k) for k in ("els", "els1", "els2", "els3", "elc")):
+        status = "Extended Life Support"
+    elif any(is_current(k) for k in ("eus1", "eus2", "eus3")):
+        status = "Extended Update Support"
+    elif any(is_current(k) for k in ("maint", "maint1", "maint2")):
+        maint_phase = pr.get("maint2") or pr.get("maint1") or pr.get("maint")
+        if maint_phase and maint_phase.get("end") and today_str > maint_phase["end"]:
+            status = "End of Maintenance"
+        else:
+            status = "Maintenance Support"
+    elif is_current("full"):
+        status = "Full Support"
+    else:
+        all_ends = [p.get("end") for p in pr.values() if p.get("end") and re.match(r"^\d{4}-\d{2}-\d{2}$", str(p.get("end")))]
+        if all_ends and today_str > max(all_ends):
+            status = "End of Life"
+        else:
+            status = v_type or "N/A"
+
+    target_date = None
+    for k in ("maint2", "maint1", "maint", "full", "eus1", "eol"):
+        cand = (pr.get(k) or {}).get("end")
+        if cand and re.match(r"^\d{4}-\d{2}-\d{2}$", str(cand)):
+            target_date = str(cand)[:10]
+            break
+
+    days_remaining = None
+    if target_date:
+        try:
+            today_d = datetime.strptime(today_str, "%Y-%m-%d").date()
+            target_d = datetime.strptime(target_date, "%Y-%m-%d").date()
+            days_remaining = (target_d - today_d).days
+        except ValueError:
+            pass
+
+    return status, target_date, days_remaining
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        (text or "")
+        .replace("\\", "\\\\")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+    )
+
+
+def _ics_fold(line: str) -> str:
+    """Fold RFC 5545 content lines to at most 75 UTF-8 octets."""
+    raw = line.encode("utf-8")
+    if len(raw) <= 75:
+        return line
+    parts = []
+    cur = ""
+    cur_len = 0
+    limit = 75
+    for ch in line:
+        ch_len = len(ch.encode("utf-8"))
+        if cur_len + ch_len > limit:
+            parts.append(cur)
+            cur = " " + ch
+            cur_len = 1 + ch_len
+            limit = 75
+        else:
+            cur += ch
+            cur_len += ch_len
+    if cur:
+        parts.append(cur)
+    return "\r\n".join(parts)
+
+
+@app.get("/calendar.ics")
+async def get_live_webcal_feed(
+    request: Request,
+    items: Optional[str] = None,
+    products: Optional[str] = None,
+    alarms: Optional[str] = None,
+    download: Optional[int] = None,
+):
+    """Live subscribable RFC 5545 iCalendar (webcal://) feed of active Red Hat lifecycle expirations."""
+    all_products = await _get_all_lifecycle_data()
+    watch_items = _parse_watch_items_from_params(items, products)
+    alarm_days = _parse_thresholds(alarms, DEFAULT_ALERT_THRESHOLDS)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    site_url = _request_base_url(request)
+
+    if watch_items:
+        short_label = ", ".join(
+            f"{w['product']}" if w["version"] == "*" else f"{w['product']} {w['version']}"
+            for w in watch_items[:3]
+        )
+        if len(watch_items) > 3:
+            short_label += f" +{len(watch_items) - 3} more"
+        cal_name = f"Red Hat Lifecycle ({short_label})"
+    else:
+        cal_name = "Red Hat Product Lifecycle Alerts"
+
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Red Hat Lifecycle Dashboard//Live Webcal//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        f"X-WR-CALNAME:{_ics_escape(cal_name)}",
+        "X-WR-CALDESC:Live Red Hat product support & EOL milestones from rhlifecycle.kubernetes.day",
+        "REFRESH-INTERVAL;VALUE=DURATION:P1D",
+        "X-PUBLISHED-TTL:PT24H",
+    ]
+
+    for prod in all_products:
+        prod_name = prod["product_name"]
+        official_link = prod.get("official_link") or f"{site_url}/"
+        for v in prod.get("versions", []):
+            ver_name = v.get("name", "")
+            if not _matches_watch_items(prod_name, ver_name, watch_items):
+                continue
+            status, target_date, days_remaining = _determine_version_status_and_expiry(v, today_str)
+            status_low = status.lower()
+            if "end of life" in status_low or "end of maintenance" in status_low:
+                continue
+            if not target_date or (days_remaining is not None and days_remaining < -1):
+                continue
+
+            date_compact = target_date.replace("-", "")
+            next_day_compact = (
+                datetime.strptime(target_date, "%Y-%m-%d").date() + timedelta(days=1)
+            ).strftime("%Y%m%d")
+            uid = f"rh-lifecycle-{_slugify(prod_name)}-{_slugify(ver_name)}@rhlifecycle.kubernetes.day"
+            summary = f"EOL Warning: {prod_name} {ver_name}"
+            desc = (
+                f"{prod_name} {ver_name} — {status} Phase Expiry ({target_date}).\n\n"
+                f"Red Hat Product Lifecycle Dashboard:\n{site_url}\n\n"
+                f"Official Policy:\n{official_link}"
+            )
+
+            lines.extend(
+                [
+                    "BEGIN:VEVENT",
+                    f"UID:{uid}",
+                    f"DTSTAMP:{now_stamp}",
+                    f"DTSTART;VALUE=DATE:{date_compact}",
+                    f"DTEND;VALUE=DATE:{next_day_compact}",
+                    f"SUMMARY:{_ics_escape(summary)}",
+                    f"DESCRIPTION:{_ics_escape(desc)}",
+                    f"URL:{official_link}",
+                ]
+            )
+            for days in alarm_days:
+                prefix = "Urgent" if days <= 30 else "Reminder"
+                alarm_desc = f"{prefix}: {prod_name} {ver_name} expires in {days} days ({target_date})"
+                lines.extend(
+                    [
+                        "BEGIN:VALARM",
+                        f"TRIGGER:-P{days}D",
+                        "ACTION:DISPLAY",
+                        f"DESCRIPTION:{_ics_escape(alarm_desc)}",
+                        "END:VALARM",
+                    ]
+                )
+            lines.append("END:VEVENT")
+
+    lines.append("END:VCALENDAR")
+    body = "\r\n".join(_ics_fold(line) for line in lines) + "\r\n"
+
+    headers = {"Cache-Control": "public, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = 'attachment; filename="redhat-lifecycle.ics"'
+    return Response(content=body, media_type="text/calendar; charset=utf-8", headers=headers)
+
+
+@app.get("/feed.xml")
+@app.get("/atom.xml")
+async def get_atom_feed(
+    request: Request,
+    items: Optional[str] = None,
+    products: Optional[str] = None,
+    thresholds: Optional[str] = None,
+):
+    """Atom 1.0 feed emitting one entry per crossed lifecycle milestone (120/90/60/30d and EOL).
+
+    Works natively with Slack (/feed subscribe), Microsoft Teams, Discord, and RSS/Atom readers.
+    Deterministic entry IDs ensure each milestone alerts only once.
+    """
+    all_products = await _get_all_lifecycle_data()
+    watch_items = _parse_watch_items_from_params(items, products)
+    threshold_days = _parse_thresholds(thresholds, DEFAULT_ALERT_THRESHOLDS)
+    today_dt = datetime.now(timezone.utc).date()
+    today_str = today_dt.strftime("%Y-%m-%d")
+    site_url = _request_base_url(request)
+    self_url = str(request.url)
+
+    entries: list[tuple[str, str]] = []
+    for prod in all_products:
+        prod_name = prod["product_name"]
+        official_link = prod.get("official_link") or site_url
+        for v in prod.get("versions", []):
+            ver_name = v.get("name", "")
+            if not _matches_watch_items(prod_name, ver_name, watch_items):
+                continue
+            status, target_date, days_remaining = _determine_version_status_and_expiry(v, today_str)
+            if not target_date or days_remaining is None:
+                continue
+
+            target_d = datetime.strptime(target_date, "%Y-%m-%d").date()
+
+            # Emit milestone entries crossed within the last 120 days
+            milestones_to_emit: list[int] = []
+            for t in threshold_days:
+                if days_remaining <= t:
+                    crossed_d = target_d - timedelta(days=t)
+                    if 0 <= (today_dt - crossed_d).days <= 120:
+                        milestones_to_emit.append(t)
+            if -30 <= days_remaining <= 0:
+                milestones_to_emit.append(0)
+
+            for m in milestones_to_emit:
+                crossed_d = target_d - timedelta(days=m)
+                updated_iso = f"{crossed_d.strftime('%Y-%m-%d')}T00:00:00Z"
+                entry_id = f"urn:rhlifecycle:{_slugify(prod_name)}:{_slugify(ver_name)}:{m}:{target_date}"
+                if m == 0:
+                    title = f"[EOL] {prod_name} {ver_name} reached end of support ({target_date})"
+                    summary = (
+                        f"{prod_name} {ver_name} reached its support end date on {target_date} "
+                        f"(Status: {status}). Plan or complete an upgrade immediately."
+                    )
+                else:
+                    urgency_tag = "URGENT" if m <= 30 else "Warning"
+                    title = f"[{urgency_tag} — {m}d] {prod_name} {ver_name} expires on {target_date}"
+                    summary = (
+                        f"{prod_name} {ver_name} ({status}) is within {m} days of support expiry "
+                        f"(Expiry date: {target_date}; {max(days_remaining, 0)} days remaining as of {today_str})."
+                    )
+                entry_xml = (
+                    "  <entry>\n"
+                    f"    <id>{xml_escape(entry_id)}</id>\n"
+                    f"    <title>{xml_escape(title)}</title>\n"
+                    f"    <link href=\"{xml_escape(official_link)}\"/>\n"
+                    f"    <updated>{updated_iso}</updated>\n"
+                    f"    <summary type=\"text\">{xml_escape(summary)}</summary>\n"
+                    "  </entry>"
+                )
+                entries.append((updated_iso, entry_xml))
+
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    entries = entries[:50]
+    feed_updated = entries[0][0] if entries else f"{today_str}T00:00:00Z"
+
+    feed_title = "Red Hat Product Lifecycle Alerts"
+    if watch_items:
+        label = ", ".join(
+            f"{w['product']}" if w["version"] == "*" else f"{w['product']} {w['version']}"
+            for w in watch_items[:3]
+        )
+        if len(watch_items) > 3:
+            label += f" +{len(watch_items) - 3} more"
+        feed_title = f"Red Hat Lifecycle Alerts — {label}"
+
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<feed xmlns="http://www.w3.org/2005/Atom">\n'
+        f"  <id>{xml_escape(self_url)}</id>\n"
+        f"  <title>{xml_escape(feed_title)}</title>\n"
+        f"  <subtitle>Automated support &amp; EOL milestone notifications from Red Hat Product Lifecycle Dashboard</subtitle>\n"
+        f"  <updated>{feed_updated}</updated>\n"
+        f"  <link href=\"{xml_escape(self_url)}\" rel=\"self\" type=\"application/atom+xml\"/>\n"
+        f"  <link href=\"{xml_escape(site_url)}/\" rel=\"alternate\" type=\"text/html\"/>\n"
+        + ("\n".join(xml for _, xml in entries) + "\n" if entries else "")
+        + "</feed>\n"
+    )
+    return Response(
+        content=xml_body,
+        media_type="application/atom+xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=1800"},
+    )
+
+
+class SubscribeRequest(BaseModel):
+    email: str
+    items: list = []
+    thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+
+
+class ManageUpdateRequest(BaseModel):
+    token: str
+    items: list = []
+    thresholds: list[int] = DEFAULT_ALERT_THRESHOLDS
+
+
+def _render_alert_status_page(title: str, heading: str, body_html: str, is_error: bool = False) -> HTMLResponse:
+    accent = "#dc3545" if is_error else "#198754"
+    icon = "bi-exclamation-triangle-fill text-danger" if is_error else "bi-check-circle-fill text-success"
+    page = f"""<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{html_escape(title)} — Red Hat Product Lifecycle Dashboard</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <style>
+    body {{ background-color: #121519; color: #f8f9fa; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1.5rem; }}
+    .status-card {{ max-width: 540px; width: 100%; background: #1e2228; border: 1px solid #343a40; border-top: 4px solid {accent}; border-radius: 12px; padding: 2rem; }}
+  </style>
+</head>
+<body>
+  <div class="status-card">
+    <h1 class="h4 mb-3"><i class="bi {icon} me-2"></i>{html_escape(heading)}</h1>
+    <div class="text-light small mb-4">{body_html}</div>
+    <a href="/" class="btn btn-danger btn-sm"><i class="bi bi-arrow-left me-1"></i>Back to Lifecycle Dashboard</a>
+  </div>
+</body>
+</html>"""
+    return HTMLResponse(content=page, status_code=400 if is_error else 200)
+
+
+@app.get("/api/alerts/config")
+async def get_alerts_config():
+    return {
+        "email_enabled": EMAIL_CONFIGURED,
+        "store": alerts_store.store_backend_name(),
+        "from_address": EMAIL_FROM,
+        "default_thresholds": DEFAULT_ALERT_THRESHOLDS,
+    }
+
+
+@app.post("/api/alerts/subscribe")
+async def subscribe_email_alerts(req: SubscribeRequest, request: Request):
+    if not EMAIL_CONFIGURED:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Email alerts are not configured on this instance yet (missing RESEND_API_KEY)."},
+        )
+
+    ip = _client_ip(request)
+    now = time.monotonic()
+    recent = [ts for ts in _SUBSCRIBE_HITS[ip] if now - ts < _SUBSCRIBE_RATE_WINDOW]
+    if len(recent) >= _SUBSCRIBE_RATE_LIMIT:
+        return JSONResponse(
+            status_code=429,
+            content={"error": "Too many requests. Please wait a minute and try again."},
+        )
+    recent.append(now)
+    _SUBSCRIBE_HITS[ip] = recent
+
+    email = (req.email or "").strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 254:
+        return JSONResponse(status_code=400, content={"error": "Please enter a valid email address."})
+
+    items = _normalize_watch_items(req.items)
+    thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    base_url = _request_base_url(request)
+
+    try:
+        subscriber, needs_verification = await alerts_store.upsert_subscription(email, items, thresholds)
+        if needs_verification:
+            await send_verification_email(subscriber, base_url=base_url)
+            return {
+                "status": "verification_sent",
+                "message": f"Confirmation email sent to {email}. Click the link in your inbox to activate alerts.",
+            }
+        await send_manage_link_email(subscriber, base_url=base_url)
+        return {
+            "status": "already_subscribed",
+            "message": f"{email} is already subscribed — we sent a link to manage your alert preferences.",
+        }
+    except Exception as e:
+        logger.error(f"[alerts] subscribe failed for {email}: {type(e).__name__}: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": "Could not process subscription right now. Please try again shortly."},
+        )
+
+
+@app.get("/alerts/verify", response_class=HTMLResponse)
+async def verify_email_subscription(token: str = ""):
+    sub = await alerts_store.verify_subscription(token.strip())
+    if not sub:
+        return _render_alert_status_page(
+            "Invalid Link",
+            "Confirmation link is invalid or already used",
+            "<p>This confirmation link has expired or was already confirmed. You can subscribe again from the dashboard anytime.</p>",
+            is_error=True,
+        )
+    manage_url = f"/alerts/manage?token={sub['manage_token']}"
+    watched = (
+        ", ".join(
+            html_escape(i["product"] if i["version"] == "*" else f"{i['product']} {i['version']}")
+            for i in sub["items"]
+        )
+        if sub["items"]
+        else "All tracked Red Hat products"
+    )
+    thresholds = ", ".join(f"{d}d" for d in sub["thresholds"])
+    return _render_alert_status_page(
+        "Subscription Confirmed",
+        "Email alerts are now active!",
+        f"<p><strong>{html_escape(sub['email'])}</strong> is confirmed.</p>"
+        f"<p><strong>Watching:</strong> {watched}<br><strong>Reminders:</strong> {html_escape(thresholds)} before expiry</p>"
+        f'<p><a href="{html_escape(manage_url)}" class="link-danger">Manage preferences or unsubscribe</a></p>',
+    )
+
+
+@app.api_route("/alerts/unsubscribe", methods=["GET", "POST"], response_class=HTMLResponse)
+async def unsubscribe_email_alerts(request: Request, token: str = ""):
+    deleted = await alerts_store.delete_by_manage_token(token.strip())
+    # RFC 8058 One-Click POST returns plain 200 OK for mail clients
+    if request.method == "POST":
+        return PlainTextResponse("Unsubscribed" if deleted else "Not found", status_code=200 if deleted else 404)
+    if not deleted:
+        return _render_alert_status_page(
+            "Already Unsubscribed",
+            "Subscription not found",
+            "<p>This subscription has already been removed or the link is invalid.</p>",
+            is_error=True,
+        )
+    return _render_alert_status_page(
+        "Unsubscribed",
+        "You've been unsubscribed",
+        "<p>Your email and alert preferences have been permanently deleted. You will not receive further notifications.</p>",
+    )
+
+
+@app.get("/alerts/manage", response_class=HTMLResponse)
+async def manage_alerts_page(token: str = ""):
+    sub = await alerts_store.get_by_manage_token(token.strip())
+    if not sub:
+        return _render_alert_status_page(
+            "Invalid Manage Link",
+            "Preferences link not found",
+            "<p>This link is invalid or the subscription was already unsubscribed.</p>",
+            is_error=True,
+        )
+    all_products = list(PRODUCTS_CONFIG.keys())
+    selected_json = json.dumps(sub["items"])
+    thresholds_json = json.dumps(sub["thresholds"])
+    products_json = json.dumps(all_products)
+    safe_token = html_escape(sub["manage_token"])
+    safe_email = html_escape(sub["email"])
+
+    html = f"""<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Manage Alert Preferences — Red Hat Product Lifecycle Dashboard</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <style>
+    body {{ background-color: #121519; color: #f8f9fa; padding: 2rem 1rem; }}
+    .manage-card {{ max-width: 680px; margin: 0 auto; background: #1e2228; border: 1px solid #343a40; border-top: 4px solid #ee0000; border-radius: 12px; padding: 1.75rem; }}
+  </style>
+</head>
+<body>
+  <div class="manage-card">
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+      <h1 class="h4 mb-0"><i class="bi bi-bell-fill text-danger me-2"></i>Alert Preferences</h1>
+      <a href="/" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>Dashboard</a>
+    </div>
+    <p class="small text-secondary mb-3">Subscribed email: <strong class="text-light">{safe_email}</strong></p>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Reminder Lead Times</label>
+      <div class="d-flex gap-3 flex-wrap" id="thresholdChecks">
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="120" id="t120"><label class="form-check-label small" for="t120">120 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="90" id="t90"><label class="form-check-label small" for="t90">90 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="60" id="t60"><label class="form-check-label small" for="t60">60 days</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" value="30" id="t30"><label class="form-check-label small" for="t30">30 days</label></div>
+      </div>
+    </div>
+
+    <div class="mb-3">
+      <label class="form-label small fw-semibold text-uppercase text-secondary">Watched Products</label>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" id="watchAllCheck">
+        <label class="form-check-label small fw-semibold" for="watchAllCheck">Watch all tracked Red Hat products</label>
+      </div>
+      <div id="productChecks" class="border border-secondary rounded p-2 bg-dark" style="max-height:280px;overflow-y:auto;"></div>
+    </div>
+
+    <div id="manageMsg" class="alert d-none py-2 small"></div>
+
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-4">
+      <a href="/alerts/unsubscribe?token={safe_token}" class="btn btn-outline-danger btn-sm" onclick="return confirm('Unsubscribe and delete all alert preferences?');">
+        <i class="bi bi-trash me-1"></i>Unsubscribe
+      </a>
+      <button type="button" class="btn btn-danger btn-sm px-4" onclick="savePreferences()" id="saveBtn">
+        <i class="bi bi-check-lg me-1"></i>Save Changes
+      </button>
+    </div>
+  </div>
+  <script>
+    const TOKEN = {json.dumps(sub["manage_token"])};
+    const ALL_PRODUCTS = {products_json};
+    const INITIAL_ITEMS = {selected_json};
+    const INITIAL_THRESHOLDS = {thresholds_json};
+
+    const watchAllCheck = document.getElementById('watchAllCheck');
+    const productChecks = document.getElementById('productChecks');
+
+    INITIAL_THRESHOLDS.forEach(t => {{
+      const el = document.getElementById('t' + t);
+      if (el) el.checked = true;
+    }});
+
+    const watchedMap = new Map();
+    INITIAL_ITEMS.forEach(i => {{
+      const existing = watchedMap.get(i.product) || [];
+      existing.push(i.version);
+      watchedMap.set(i.product, existing);
+    }});
+
+    watchAllCheck.checked = INITIAL_ITEMS.length === 0;
+    ALL_PRODUCTS.forEach((p, idx) => {{
+      const vers = watchedMap.get(p);
+      const isChecked = !!vers;
+      const verNote = vers && !vers.includes('*') ? ` (versions: ${{vers.join(', ')}})` : '';
+      const row = document.createElement('div');
+      row.className = 'form-check mb-1';
+      row.innerHTML = `<input class="form-check-input prod-check" type="checkbox" id="p${{idx}}" value="${{p.replace(/"/g, '&quot;')}}" ${{isChecked ? 'checked' : ''}}>
+        <label class="form-check-label small" for="p${{idx}}">${{p}}${{verNote}}</label>`;
+      productChecks.appendChild(row);
+    }});
+
+    function syncDisabled() {{
+      productChecks.style.opacity = watchAllCheck.checked ? '0.45' : '1';
+      productChecks.querySelectorAll('input').forEach(i => i.disabled = watchAllCheck.checked);
+    }}
+    watchAllCheck.addEventListener('change', syncDisabled);
+    syncDisabled();
+
+    async function savePreferences() {{
+      const btn = document.getElementById('saveBtn');
+      const msg = document.getElementById('manageMsg');
+      const thresholds = [...document.querySelectorAll('#thresholdChecks input:checked')].map(i => Number(i.value));
+      if (!thresholds.length) {{
+        msg.className = 'alert alert-warning py-2 small';
+        msg.textContent = 'Select at least one reminder threshold.';
+        return;
+      }}
+      let items = [];
+      if (!watchAllCheck.checked) {{
+        const checked = [...document.querySelectorAll('.prod-check:checked')].map(i => i.value);
+        checked.forEach(p => {{
+          const origVers = watchedMap.get(p);
+          if (origVers && origVers.length && !origVers.includes('*')) {{
+            origVers.forEach(v => items.push({{ product: p, version: v }}));
+          }} else {{
+            items.push({{ product: p, version: '*' }});
+          }}
+        }});
+      }}
+      btn.disabled = true;
+      try {{
+        const resp = await fetch('/api/alerts/manage', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ token: TOKEN, items, thresholds }})
+        }});
+        const data = await resp.json();
+        if (!resp.ok) {{
+          msg.className = 'alert alert-danger py-2 small';
+          msg.textContent = data.error || 'Failed to save preferences.';
+        }} else {{
+          msg.className = 'alert alert-success py-2 small';
+          msg.textContent = 'Preferences saved!';
+        }}
+      }} catch (e) {{
+        msg.className = 'alert alert-danger py-2 small';
+        msg.textContent = 'Network error. Please try again.';
+      }} finally {{
+        btn.disabled = false;
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
+@app.post("/api/alerts/manage")
+async def update_managed_preferences(req: ManageUpdateRequest):
+    items = _normalize_watch_items(req.items)
+    thresholds = _parse_thresholds(req.thresholds, DEFAULT_ALERT_THRESHOLDS)
+    updated = await alerts_store.update_by_manage_token(req.token.strip(), items, thresholds)
+    if not updated:
+        return JSONResponse(status_code=404, content={"error": "Subscription not found."})
+    return {"status": "updated", "items": updated["items"], "thresholds": updated["thresholds"]}
+
+
+@app.post("/api/alerts/dispatch")
+async def dispatch_due_alerts(request: Request):
+    """Evaluate all verified subscribers against live Red Hat lifecycle dates and send due digest emails.
+
+    Intended to be triggered once daily by Cron-Job.org or GitHub Actions with
+    `Authorization: Bearer <ALERT_DISPATCH_SECRET>` (or `X-Dispatch-Secret`).
+    """
+    if not ALERT_DISPATCH_SECRET:
+        return JSONResponse(status_code=503, content={"error": "ALERT_DISPATCH_SECRET is not configured."})
+    if not EMAIL_CONFIGURED:
+        return JSONResponse(status_code=503, content={"error": "RESEND_API_KEY is not configured."})
+
+    auth_header = request.headers.get("Authorization", "")
+    provided = auth_header[7:].strip() if auth_header.startswith("Bearer ") else request.headers.get("X-Dispatch-Secret", "").strip()
+    if not provided or not hmac.compare_digest(provided, ALERT_DISPATCH_SECRET):
+        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+
+    all_products = await _get_all_lifecycle_data(force=True)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    base_url = _request_base_url(request)
+
+    # Pre-compute active/expiring status for every version once
+    evaluated_versions: list[dict] = []
+    for prod in all_products:
+        for v in prod.get("versions", []):
+            status, target_date, days_remaining = _determine_version_status_and_expiry(v, today_str)
+            if not target_date or days_remaining is None:
+                continue
+            evaluated_versions.append(
+                {
+                    "product": prod["product_name"],
+                    "official_link": prod.get("official_link") or base_url,
+                    "version": v.get("name", ""),
+                    "status": status,
+                    "target_date": target_date,
+                    "days_remaining": days_remaining,
+                }
+            )
+
+    subscribers = await alerts_store.list_verified_subscribers()
+    emails_sent = 0
+    alerts_recorded = 0
+    errors: list[str] = []
+
+    for sub in subscribers:
+        try:
+            sent_keys = await alerts_store.get_sent_alert_keys(sub["id"])
+            thresholds = sorted(set(int(t) for t in (sub.get("thresholds") or DEFAULT_ALERT_THRESHOLDS)), reverse=True)
+            due_for_email: list[dict] = []
+            keys_to_record: list[tuple[str, str, int, str]] = []
+
+            for ev in evaluated_versions:
+                if not _matches_watch_items(ev["product"], ev["version"], sub["items"]):
+                    continue
+                days = ev["days_remaining"]
+                # Skip versions that went EOL more than 14 days ago
+                if days < -14:
+                    continue
+
+                crossed = [t for t in thresholds if days <= t]
+                if days <= 0:
+                    crossed.append(0)
+                if not crossed:
+                    continue
+
+                # Pick the most urgent (smallest) crossed milestone; if it hasn't been sent yet,
+                # notify once and mark all coarser crossed milestones as covered too.
+                most_urgent = min(crossed)
+                urgent_key = (ev["product"], ev["version"], most_urgent, ev["target_date"])
+                if urgent_key not in sent_keys:
+                    due_for_email.append({**ev, "threshold_days": most_urgent})
+                    for m in crossed:
+                        k = (ev["product"], ev["version"], m, ev["target_date"])
+                        if k not in sent_keys:
+                            keys_to_record.append(k)
+
+            if not due_for_email:
+                continue
+
+            due_for_email.sort(key=lambda a: (a["days_remaining"], a["product"], a["version"]))
+            await send_alert_digest_email(sub, due_for_email, today_str, base_url=base_url)
+            await alerts_store.record_sent_alerts(sub["id"], keys_to_record)
+            emails_sent += 1
+            alerts_recorded += len(keys_to_record)
+        except Exception as e:
+            logger.error(f"[alerts] dispatch failed for {sub.get('id')}: {type(e).__name__}: {e}")
+            errors.append(f"{sub.get('id')}: {type(e).__name__}")
+
+    logger.info(
+        f"[alerts] dispatch complete — subscribers={len(subscribers)} emails_sent={emails_sent} "
+        f"alerts_recorded={alerts_recorded} errors={len(errors)}"
+    )
+    return {
+        "date": today_str,
+        "subscribers_checked": len(subscribers),
+        "emails_sent": emails_sent,
+        "alerts_recorded": alerts_recorded,
+        "errors": errors,
+    }

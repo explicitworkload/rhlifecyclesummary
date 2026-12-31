@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN pip install --no-cache-dir fastapi uvicorn jinja2 httpx requests
 
 # Copy application files
-COPY app.py azure_token_refresh.py ./
+COPY app.py azure_token_refresh.py alerts_store.py email_sender.py ./
 COPY templates/ ./templates/
 COPY static/ ./static/
 

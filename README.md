@@ -122,6 +122,14 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 | `AZURE_CLIENT_SECRET` | No | Azure AD app client secret |
 | `AZURE_OPENAI_ENDPOINT` | No | Azure OpenAI endpoint URL |
 | `AZURE_OPENAI_DEPLOYMENT` | No | Azure OpenAI deployment name |
+| `RESEND_API_KEY` | No | Resend Sending-only API key (enables Email Alerts over HTTPS) |
+| `EMAIL_FROM` | No | Sender display name and address (default `Red Hat Lifecycle Dashboard <john@alerts.kubernetes.day>`) |
+| `EMAIL_REPLY_TO` | No | Reply-To address for alert emails (default `me@kubernetes.day`) |
+| `APP_BASE_URL` | No | Public dashboard base URL used in verification/manage/unsubscribe links |
+| `TURSO_DATABASE_URL` | No | Turso database URL (`libsql://...` or `https://...`) for persistent alert subscriptions on Render Free |
+| `TURSO_AUTH_TOKEN` | No | Turso database auth token |
+| `ALERTS_SQLITE_PATH` | No | Local SQLite fallback path when Turso is not configured (default `alerts.db`) |
+| `ALERT_DISPATCH_SECRET` | No | Bearer secret required by `POST /api/alerts/dispatch` for daily cron runs |
 
 ---
 
@@ -131,7 +139,15 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 | :--- | :--- | :--- |
 | `/` | `GET`, `HEAD` | Main dashboard UI |
 | `/api/data` | `GET` | Aggregated JSON feed from Red Hat API |
-| `/api/chat` | `POST` | Lifecycle Advisor chat endpoint |
+| `/api/chat` | `POST` | Lifecycle Advisor chat endpoint (SSE streaming) |
+| `/calendar.ics` | `GET` | Live subscribable Webcal (`webcal://`) iCalendar feed (`?items=RHEL:8,OCP:4.22&alarms=120,90,60,30`) |
+| `/feed.xml`, `/atom.xml` | `GET` | Atom 1.0 milestone feed for Slack `/feed subscribe`, MS Teams, and RSS readers |
+| `/api/alerts/config` | `GET` | Public alert configuration status (`email_enabled`, `store`) |
+| `/api/alerts/subscribe` | `POST` | Subscribe email to lifecycle alerts (double opt-in via Resend) |
+| `/alerts/verify` | `GET` | Confirm double opt-in email subscription |
+| `/alerts/manage` | `GET` | Token-authenticated alert preferences UI |
+| `/alerts/unsubscribe` | `GET`, `POST` | One-click unsubscribe (supports RFC 8058 POST) |
+| `/api/alerts/dispatch` | `POST` | Trigger daily alert digest dispatch (requires `ALERT_DISPATCH_SECRET`) |
 | `/health` | `GET`, `HEAD` | Health check — returns `{"status": "ok"}` |
 | `/robots.txt` | `GET` | Web crawler rules |
 
@@ -142,11 +158,14 @@ The Lifecycle Advisor tries backends in the order set by `LLM_PRIORITY` (default
 ```text
 rh-lifecycle-summary/
 ├── .github/workflows/
+│   ├── dispatch-alerts.yml         # Daily cron trigger for email alert dispatch
 │   ├── release-latest.yml          # Build & push :latest to GHCR on main
 │   └── release.yml                 # Tagged release build
 ├── templates/
 │   └── index.html                  # Jinja2 dashboard UI (inline JS/CSS)
-├── app.py                          # FastAPI backend & API logic
+├── app.py                          # FastAPI backend, feeds, chat & alert routes
+├── alerts_store.py                 # Turso HTTP (/v2/pipeline) + local SQLite store
+├── email_sender.py                 # Resend HTTPS email sender (verification & digests)
 ├── azure_token_refresh.py          # Azure OAuth2 client credentials token manager
 ├── Dockerfile                      # Container build
 ├── podman-compose.yaml             # Production compose config

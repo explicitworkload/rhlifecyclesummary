@@ -6,3 +6,6 @@ CLAUDE.md
 .env
 __pycache__/
 crap/
+*.db
+*.db-wal
+*.db-shm

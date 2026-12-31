@@ -7,6 +7,7 @@
     <meta name="description" content="Track Red Hat product lifecycle dates, support phases, and end-of-life (EOL) timelines for RHEL, OpenShift, AAP, and more in real time.">
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23ee0000'><path d='M6.5 1A1.5 1.5 0 0 0 5 2.5V3H2.5A1.5 1.5 0 0 0 1 4.5V7H.5a.5.5 0 0 0 0 1H1v1.5H.5a.5.5 0 0 0 0 1H1v2.5A1.5 1.5 0 0 0 2.5 14.5H5v.5a.5.5 0 0 0 1 0V14.5h1.5v.5a.5.5 0 0 0 1 0V14.5h2.5a1.5 1.5 0 0 0 1.5-1.5V10.5h.5a.5.5 0 0 0 0-1H15V8h.5a.5.5 0 0 0 0-1H15V4.5A1.5 1.5 0 0 0 13.5 3H11v-.5a.5.5 0 0 0-1 0V3H8.5v-.5a.5.5 0 0 0-1 0V3H6.5v-.5zM5 4.5A.5.5 0 0 1 5.5 4h5a.5.5 0 0 1 .5.5v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-7zm1.5 1a.5.5 0 0 0-.5.5v4a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 0-.5-.5h-3z'/></svg>">
+    <link rel="alternate" type="application/atom+xml" title="Red Hat Product Lifecycle Alerts" href="/feed.xml">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <style>
@@ -408,6 +409,63 @@
                 padding-right: 0.5rem;
             }
         }
+        /* Subscribe & Alerts Modal */
+        .sub-modal-content {
+            background-color: #1e2228;
+            border: 1px solid #495057;
+            border-top: 4px solid var(--rh-red);
+            border-radius: 12px;
+        }
+        .sub-stack-list {
+            max-height: 220px;
+            overflow-y: auto;
+            background-color: #16191d;
+            border: 1px solid var(--rh-border);
+            border-radius: 8px;
+            padding: 0.65rem 0.75rem;
+        }
+        .sub-version-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            background-color: #252a32;
+            border: 1px solid #3f4650;
+            border-radius: 999px;
+            padding: 0.15rem 0.55rem;
+            font-size: 0.74rem;
+            color: #dee2e6;
+            cursor: pointer;
+            user-select: none;
+            transition: border-color 0.15s, background-color 0.15s;
+        }
+        .sub-version-chip:hover {
+            border-color: #6c757d;
+        }
+        .sub-version-chip.selected {
+            background-color: rgba(238, 0, 0, 0.2);
+            border-color: var(--rh-red);
+            color: #ffffff;
+        }
+        .sub-nav-tabs .nav-link {
+            color: #adb5bd;
+            border: none;
+            border-bottom: 2px solid transparent;
+            padding: 0.5rem 0.9rem;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+        .sub-nav-tabs .nav-link.active {
+            color: #ffffff;
+            background-color: transparent;
+            border-bottom-color: var(--rh-red);
+        }
+        .sub-url-input {
+            background-color: #121519 !important;
+            border-color: #3f4650 !important;
+            color: #e9ecef !important;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.78rem;
+        }
     </style>
 </head>
 <body class="text-light d-flex flex-column min-vh-100">
@@ -420,9 +478,12 @@
                 <h1 class="h4 mb-0 fw-bold">Red Hat Product Lifecycle Dashboard</h1>
             </div>
             <div class="d-flex align-items-center gap-2 flex-wrap">
-                <a href="https://github.com/explicitworkload/rhlifecyclesummary" target="_blank" rel="noopener noreferrer" class="btn btn-outline-light btn-sm">
+                <a href="https://github.com/explicitworkload/rhlifecyclesummary" target="_blank" rel="noopener noreferrer" class="btn btn-outline-light btn-sm" title="GitHub Repository">
                     <i class="bi bi-github"></i>
                 </a>
+                <button class="btn btn-outline-danger btn-sm" onclick="openSubscribeModal()">
+                    <i class="bi bi-bell-fill me-1"></i>Subscribe &amp; Alerts
+                </button>
                 <button id="expiringFilterBtn" class="btn btn-outline-warning btn-sm" onclick="toggleExpiringFilter()"><i class="bi bi-exclamation-triangle me-1"></i>Expiring Soon (< 120d)</button>
                 <button id="toggleAccordionsBtn" class="btn btn-outline-secondary btn-sm" onclick="toggleAllAccordions()">
                     <i class="bi bi-arrows-collapse me-1"></i>Collapse All
@@ -532,6 +593,154 @@
                 <button class="btn btn-danger btn-sm px-3" onclick="sendChatMessage()" id="chatSendBtn">
                     <i class="bi bi-send-fill"></i>
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Subscribe & Alerts Modal -->
+    <div class="modal fade" id="subscribeModal" tabindex="-1" aria-labelledby="subscribeModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content sub-modal-content text-light">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title fw-bold" id="subscribeModalLabel">
+                        <i class="bi bi-bell-fill text-danger me-2"></i>Subscribe &amp; Expiration Alerts
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <!-- Shared Stack Picker -->
+                    <div class="mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                            <span class="small fw-semibold text-uppercase text-secondary">1. Choose Products &amp; Versions</span>
+                            <div class="btn-group btn-group-sm" role="group">
+                                <input type="radio" class="btn-check" name="subScope" id="subScopeAll" value="all" checked onchange="onSubScopeChange()">
+                                <label class="btn btn-outline-secondary" for="subScopeAll">All Tracked Products</label>
+                                <input type="radio" class="btn-check" name="subScope" id="subScopeCustom" value="custom" onchange="onSubScopeChange()">
+                                <label class="btn btn-outline-secondary" for="subScopeCustom">Pick Specific Stack</label>
+                            </div>
+                        </div>
+
+                        <div id="subCustomPickerWrap" class="d-none">
+                            <div class="sub-stack-list" id="subStackList">
+                                <div class="text-secondary small">Loading products...</div>
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center mt-1">
+                                <span class="text-secondary" style="font-size: 0.75rem;" id="subSelectionSummary">No specific items selected (defaults to all)</span>
+                                <button type="button" class="btn btn-link btn-sm text-secondary p-0 text-decoration-none" style="font-size: 0.75rem;" onclick="clearSubSelection()">Clear selection</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Shared Reminder Thresholds -->
+                    <div class="mb-3">
+                        <span class="small fw-semibold text-uppercase text-secondary d-block mb-1">2. Reminder Lead Times</span>
+                        <div class="d-flex gap-3 flex-wrap" id="subThresholds">
+                            <div class="form-check form-check-inline mb-0">
+                                <input class="form-check-input" type="checkbox" id="subT120" value="120" checked onchange="refreshSubUrls()">
+                                <label class="form-check-label small" for="subT120">120 days</label>
+                            </div>
+                            <div class="form-check form-check-inline mb-0">
+                                <input class="form-check-input" type="checkbox" id="subT90" value="90" checked onchange="refreshSubUrls()">
+                                <label class="form-check-label small" for="subT90">90 days</label>
+                            </div>
+                            <div class="form-check form-check-inline mb-0">
+                                <input class="form-check-input" type="checkbox" id="subT60" value="60" checked onchange="refreshSubUrls()">
+                                <label class="form-check-label small" for="subT60">60 days</label>
+                            </div>
+                            <div class="form-check form-check-inline mb-0">
+                                <input class="form-check-input" type="checkbox" id="subT30" value="30" checked onchange="refreshSubUrls()">
+                                <label class="form-check-label small" for="subT30">30 days</label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Delivery Channel Tabs -->
+                    <span class="small fw-semibold text-uppercase text-secondary d-block mb-1">3. Choose How to Get Notified</span>
+                    <ul class="nav nav-tabs sub-nav-tabs border-secondary mb-3" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tabWebcal" type="button" role="tab">
+                                <i class="bi bi-calendar-event me-1"></i>Live Calendar (Webcal)
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabRss" type="button" role="tab">
+                                <i class="bi bi-rss-fill me-1"></i>RSS / Atom Feed
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabEmail" type="button" role="tab">
+                                <i class="bi bi-envelope-fill me-1"></i>Email Alerts
+                            </button>
+                        </li>
+                    </ul>
+
+                    <div class="tab-content">
+                        <!-- Live Webcal Tab -->
+                        <div class="tab-pane fade show active" id="tabWebcal" role="tabpanel">
+                            <p class="small text-secondary mb-2">
+                                Subscribe once in <strong>Apple Calendar</strong>, <strong>Outlook</strong>, or <strong>Google Calendar</strong>. Your calendar auto-syncs whenever Red Hat updates support dates.
+                            </p>
+                            <div class="input-group input-group-sm mb-2">
+                                <input type="text" class="form-control sub-url-input" id="webcalHttpsUrl" readonly>
+                                <button class="btn btn-outline-light" type="button" onclick="copyFieldValue('webcalHttpsUrl', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy URL
+                                </button>
+                            </div>
+                            <div class="d-flex gap-2 flex-wrap align-items-center">
+                                <a id="webcalOpenLink" href="#" class="btn btn-danger btn-sm">
+                                    <i class="bi bi-calendar-plus me-1"></i>Subscribe via webcal://
+                                </a>
+                                <a id="webcalDownloadLink" href="#" class="btn btn-outline-secondary btn-sm">
+                                    <i class="bi bi-download me-1"></i>Download .ics Snapshot
+                                </a>
+                                <span class="text-secondary" style="font-size: 0.74rem;">Google Calendar: <em>Other calendars (+) &rarr; From URL &rarr; paste the URL above</em>.</span>
+                            </div>
+                        </div>
+
+                        <!-- RSS / Atom Tab -->
+                        <div class="tab-pane fade" id="tabRss" role="tabpanel">
+                            <p class="small text-secondary mb-2">
+                                Emits one entry per milestone crossed (120d / 90d / 60d / 30d / EOL) with stable IDs — ideal for <strong>Slack</strong>, <strong>Microsoft Teams</strong>, <strong>Discord</strong>, or any RSS reader.
+                            </p>
+                            <div class="input-group input-group-sm mb-2">
+                                <input type="text" class="form-control sub-url-input" id="rssFeedUrl" readonly>
+                                <button class="btn btn-outline-light" type="button" onclick="copyFieldValue('rssFeedUrl', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy Feed URL
+                                </button>
+                            </div>
+                            <label class="form-label text-secondary mb-1" style="font-size: 0.75rem;">Quick Slack channel command:</label>
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control sub-url-input" id="slackFeedCmd" readonly>
+                                <button class="btn btn-outline-secondary" type="button" onclick="copyFieldValue('slackFeedCmd', this)">
+                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Email Alerts Tab -->
+                        <div class="tab-pane fade" id="tabEmail" role="tabpanel">
+                            <div id="emailDisabledNotice" class="alert alert-dark border-secondary small d-none mb-0">
+                                <i class="bi bi-info-circle text-warning me-1"></i>
+                                Email alerts are not yet enabled on this server (waiting for <code>RESEND_API_KEY</code>). You can use <strong>Live Calendar</strong> or <strong>RSS / Atom Feed</strong> right now!
+                            </div>
+                            <div id="emailFormWrap">
+                                <p class="small text-secondary mb-2">
+                                    Receive a single concise digest email when your selected Red Hat versions cross a reminder threshold. Double opt-in verified, one-click unsubscribe anytime.
+                                </p>
+                                <form id="emailAlertForm" onsubmit="submitEmailSubscription(event)">
+                                    <div class="input-group input-group-sm mb-2">
+                                        <span class="input-group-text bg-dark border-secondary text-secondary"><i class="bi bi-envelope"></i></span>
+                                        <input type="email" id="subEmailInput" class="form-control bg-dark text-light border-secondary" placeholder="you@company.com" required>
+                                        <button type="submit" class="btn btn-danger px-3" id="subEmailBtn">
+                                            <i class="bi bi-bell-fill me-1"></i>Subscribe
+                                        </button>
+                                    </div>
+                                </form>
+                                <div id="subEmailFeedback" class="alert d-none py-2 small mb-0 mt-2"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -776,6 +985,7 @@
                 });
 
                 updateSamplePromptsFromData(data.products);
+                updateSubscribeStackFromData(data.products);
                 document.getElementById('loading').classList.add('d-none');
                 container.classList.remove('d-none');
                 filterProducts();
@@ -1359,6 +1569,273 @@
             } finally {
                 chatBusy = false;
                 document.getElementById('chatSendBtn').disabled = false;
+            }
+        }
+
+        // --- Subscribe & Alerts Modal (Live Webcal, Atom Feed, Email Alerts) ---
+        const PRODUCT_SHORT_CODES = {
+            "Red Hat Enterprise Linux": "RHEL",
+            "Red Hat OpenShift Container Platform": "OCP",
+            "Red Hat OpenShift AI Self-Managed": "RHOAI",
+            "Red Hat Ansible Automation Platform": "AAP",
+            "Red Hat Quay": "Quay",
+            "Red Hat build of Keycloak": "Keycloak",
+            "Red Hat Single Sign-On": "SSO",
+            "Red Hat JBoss Enterprise Application Platform": "EAP",
+            "Red Hat Data Grid": "RHDG",
+            "Red Hat Edge Manager": "RHEM",
+            "Red Hat build of MicroShift": "MicroShift",
+            "Red Hat OpenStack Platform": "OSP",
+            "Red Hat OpenStack Services on OpenShift": "RHOSO",
+            "Red Hat Satellite Server": "Satellite"
+        };
+
+        let subscribeProducts = [];
+        // Map<productName, Set<versionName>> where '*' means all versions of that product
+        const subscribeSelection = new Map();
+        let alertsConfigLoaded = false;
+
+        function updateSubscribeStackFromData(products) {
+            subscribeProducts = Array.isArray(products) ? products : [];
+            renderSubscribeStackList();
+            refreshSubUrls();
+        }
+
+        function renderSubscribeStackList() {
+            const listEl = document.getElementById('subStackList');
+            if (!listEl) return;
+            if (!subscribeProducts.length) {
+                listEl.innerHTML = '<div class="text-secondary small">Loading products...</div>';
+                return;
+            }
+            listEl.replaceChildren();
+
+            subscribeProducts.forEach(prod => {
+                const activeVersions = (prod.versions || []).filter(isActiveVersion);
+                const selectedSet = subscribeSelection.get(prod.product_name) || new Set();
+                const allSelected = selectedSet.has('*');
+
+                const group = document.createElement('div');
+                group.className = 'mb-2 pb-2 border-bottom border-secondary';
+
+                const header = document.createElement('div');
+                header.className = 'd-flex align-items-center justify-content-between gap-2 mb-1';
+
+                const labelWrap = document.createElement('label');
+                labelWrap.className = 'form-check-label small fw-semibold text-light d-flex align-items-center gap-2';
+                labelWrap.style.cursor = 'pointer';
+
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.className = 'form-check-input mt-0';
+                cb.checked = allSelected;
+                cb.addEventListener('change', () => {
+                    if (cb.checked) {
+                        subscribeSelection.set(prod.product_name, new Set(['*']));
+                    } else {
+                        subscribeSelection.delete(prod.product_name);
+                    }
+                    renderSubscribeStackList();
+                    refreshSubUrls();
+                });
+
+                const titleSpan = document.createElement('span');
+                titleSpan.textContent = prod.product_name;
+                labelWrap.appendChild(cb);
+                labelWrap.appendChild(titleSpan);
+                header.appendChild(labelWrap);
+
+                const allHint = document.createElement('span');
+                allHint.className = 'text-secondary';
+                allHint.style.fontSize = '0.7rem';
+                allHint.textContent = allSelected ? 'All versions' : `${activeVersions.length} active`;
+                header.appendChild(allHint);
+                group.appendChild(header);
+
+                if (activeVersions.length > 0) {
+                    const chips = document.createElement('div');
+                    chips.className = 'd-flex flex-wrap gap-1 ps-4';
+                    activeVersions.slice(0, 12).forEach(v => {
+                        const chip = document.createElement('button');
+                        chip.type = 'button';
+                        const isPicked = allSelected || selectedSet.has(v.name);
+                        chip.className = `sub-version-chip ${isPicked ? 'selected' : ''}`;
+                        chip.textContent = v.name;
+                        chip.addEventListener('click', () => {
+                            let cur = subscribeSelection.get(prod.product_name);
+                            if (!cur) {
+                                cur = new Set();
+                                subscribeSelection.set(prod.product_name, cur);
+                            }
+                            if (cur.has('*')) {
+                                cur.delete('*');
+                                activeVersions.slice(0, 12).forEach(av => {
+                                    if (av.name !== v.name) cur.add(av.name);
+                                });
+                            } else if (cur.has(v.name)) {
+                                cur.delete(v.name);
+                                if (cur.size === 0) subscribeSelection.delete(prod.product_name);
+                            } else {
+                                cur.add(v.name);
+                            }
+                            renderSubscribeStackList();
+                            refreshSubUrls();
+                        });
+                        chips.appendChild(chip);
+                    });
+                    group.appendChild(chips);
+                }
+
+                listEl.appendChild(group);
+            });
+        }
+
+        function onSubScopeChange() {
+            const isCustom = document.getElementById('subScopeCustom').checked;
+            document.getElementById('subCustomPickerWrap').classList.toggle('d-none', !isCustom);
+            refreshSubUrls();
+        }
+
+        function clearSubSelection() {
+            subscribeSelection.clear();
+            renderSubscribeStackList();
+            refreshSubUrls();
+        }
+
+        function getSelectedSubItems() {
+            const isCustom = document.getElementById('subScopeCustom')?.checked;
+            if (!isCustom) return [];
+            const items = [];
+            subscribeSelection.forEach((verSet, prodName) => {
+                if (verSet.has('*')) {
+                    items.push({ product: prodName, version: '*' });
+                } else {
+                    verSet.forEach(ver => items.push({ product: prodName, version: ver }));
+                }
+            });
+            return items;
+        }
+
+        function getSelectedSubThresholds() {
+            const vals = [...document.querySelectorAll('#subThresholds input:checked')]
+                .map(el => Number(el.value))
+                .filter(n => !Number.isNaN(n))
+                .sort((a, b) => b - a);
+            return vals.length ? vals : [120, 90, 60, 30];
+        }
+
+        function refreshSubUrls() {
+            const items = getSelectedSubItems();
+            const thresholds = getSelectedSubThresholds();
+            const summaryEl = document.getElementById('subSelectionSummary');
+            if (summaryEl) {
+                summaryEl.textContent = items.length
+                    ? `Selected: ${items.length} item${items.length === 1 ? '' : 's'}`
+                    : 'No specific items selected (defaults to all)';
+            }
+
+            const origin = window.location.origin;
+            const itemTokens = items.map(i => {
+                const code = PRODUCT_SHORT_CODES[i.product] || i.product;
+                return i.version === '*' ? code : `${code}:${i.version}`;
+            });
+
+            const calParams = new URLSearchParams();
+            if (itemTokens.length) calParams.set('items', itemTokens.join(','));
+            if (thresholds.join(',') !== '120,90,60,30') calParams.set('alarms', thresholds.join(','));
+            const calQs = calParams.toString();
+            const calHttps = `${origin}/calendar.ics${calQs ? '?' + calQs : ''}`;
+            const calWebcal = calHttps.replace(/^https?:\/\//i, 'webcal://');
+            const calDownload = `${calHttps}${calQs ? '&' : '?'}download=1`;
+
+            const feedParams = new URLSearchParams();
+            if (itemTokens.length) feedParams.set('items', itemTokens.join(','));
+            if (thresholds.join(',') !== '120,90,60,30') feedParams.set('thresholds', thresholds.join(','));
+            const feedQs = feedParams.toString();
+            const feedUrl = `${origin}/feed.xml${feedQs ? '?' + feedQs : ''}`;
+
+            const webcalInput = document.getElementById('webcalHttpsUrl');
+            if (webcalInput) webcalInput.value = calHttps;
+            const webcalLink = document.getElementById('webcalOpenLink');
+            if (webcalLink) webcalLink.href = calWebcal;
+            const webcalDl = document.getElementById('webcalDownloadLink');
+            if (webcalDl) webcalDl.href = calDownload;
+
+            const rssInput = document.getElementById('rssFeedUrl');
+            if (rssInput) rssInput.value = feedUrl;
+            const slackInput = document.getElementById('slackFeedCmd');
+            if (slackInput) slackInput.value = `/feed subscribe ${feedUrl}`;
+        }
+
+        async function openSubscribeModal() {
+            refreshSubUrls();
+            const modalEl = document.getElementById('subscribeModal');
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+
+            if (!alertsConfigLoaded) {
+                try {
+                    const resp = await fetch('/api/alerts/config');
+                    if (resp.ok) {
+                        const cfg = await resp.json();
+                        alertsConfigLoaded = true;
+                        document.getElementById('emailDisabledNotice').classList.toggle('d-none', !!cfg.email_enabled);
+                        document.getElementById('emailFormWrap').classList.toggle('d-none', !cfg.email_enabled);
+                    }
+                } catch (e) { /* keep form visible if config check fails */ }
+            }
+        }
+
+        async function copyFieldValue(inputId, btn) {
+            const el = document.getElementById(inputId);
+            if (!el) return;
+            try {
+                await navigator.clipboard.writeText(el.value);
+            } catch (e) {
+                el.select();
+                document.execCommand('copy');
+            }
+            if (btn) {
+                const orig = btn.innerHTML;
+                btn.innerHTML = '<i class="bi bi-check-lg me-1"></i>Copied';
+                setTimeout(() => { btn.innerHTML = orig; }, 1600);
+            }
+        }
+
+        async function submitEmailSubscription(e) {
+            e.preventDefault();
+            const emailInput = document.getElementById('subEmailInput');
+            const btn = document.getElementById('subEmailBtn');
+            const feedback = document.getElementById('subEmailFeedback');
+            const email = (emailInput.value || '').trim();
+            if (!email) return;
+
+            btn.disabled = true;
+            feedback.className = 'alert d-none py-2 small mb-0 mt-2';
+
+            try {
+                const resp = await fetch('/api/alerts/subscribe', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email,
+                        items: getSelectedSubItems(),
+                        thresholds: getSelectedSubThresholds()
+                    })
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) {
+                    feedback.className = 'alert alert-danger py-2 small mb-0 mt-2';
+                    feedback.textContent = data.error || 'Could not subscribe. Please try again.';
+                } else {
+                    feedback.className = 'alert alert-success py-2 small mb-0 mt-2';
+                    feedback.textContent = data.message || 'Check your inbox to confirm your subscription!';
+                    emailInput.value = '';
+                }
+            } catch (err) {
+                feedback.className = 'alert alert-danger py-2 small mb-0 mt-2';
+                feedback.textContent = 'Network error. Please try again.';
+            } finally {
+                btn.disabled = false;
             }
         }
     </script>
