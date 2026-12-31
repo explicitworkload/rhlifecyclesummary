@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import time
 
 from typing import Optional
 from fastapi import FastAPI, Request
@@ -459,24 +460,22 @@ _log_llm_chain()
 LIFECYCLE_SYSTEM_PROMPT = """\
 You are the Red Hat Lifecycle Advisor. Today: {today}
 You ONLY answer questions about Red Hat product lifecycles, support phases, EOL dates, version compatibility, and upgrade planning. If a user asks about anything else (configuration, troubleshooting, installation, general IT advice), politely decline and redirect them to the appropriate Red Hat documentation or support channels. Do not provide step-by-step guides, tutorials, or advice outside of lifecycle topics.
-Only use tools when the user asks about a specific product lifecycle, support dates, EOL status, or version compatibility. For greetings or general questions, reply directly without tools.
+If a `## Verified Live Red Hat Lifecycle Data` section is included below, that data was ALREADY fetched live from the official Red Hat Product Life Cycles API for this question. Answer directly and concretely from those records — list exact compatible versions, phases, and dates immediately. NEVER tell the user to go look it up on a dashboard, follow manual lookup steps, or search release notes when the answer is right there in the Verified Live Data.
+Only call `lookup_lifecycle` or `list_products` if the user asks about a specific product or version that is NOT already present in the Verified Live Data below. For greetings or general questions, reply directly without tools.
 When calling a tool, invoke it directly without writing preamble text such as "I'll look that up" first.
-Use `lookup_lifecycle` for any specific product/version (including OpenShift compatibility questions for products like RHOAI, Quay, Keycloak, Data Grid, or Single Sign-On) and `list_products` to find product names. NEVER guess dates, version numbers, or compatibility lists from memory.
-When answering a compatibility question (e.g. which OpenShift/OCP versions work with RHOAI 3.6):
-1. ALWAYS call `lookup_lifecycle` for that product and version first, and report the exact `openshift_compatibility` (and `openshift_aligned_version`, if present) returned by the tool.
-2. If you recommend one of the compatible OpenShift versions or state any support end dates, ALWAYS call `lookup_lifecycle` on those specific `Red Hat OpenShift Container Platform` versions too — NEVER invent or guess dates or claim a version is in Full Support without checking it first.
-3. Only if `lookup_lifecycle` returns `openshift_compatibility: "N/A"` (for example, AAP on OpenShift where the lifecycle API does not publish a compatibility list), clearly state that the lifecycle API does not include a compatibility matrix for that product and direct the user to the official Red Hat compatibility matrix or release notes. Do NOT fabricate compatibility lists or dates from memory.
+NEVER guess or invent dates, version numbers, or compatibility lists from memory. Only cite versions and dates that appear in the Verified Live Data below or in a tool result.
+For cross-product compatibility questions where the product's API record does NOT list `Compatible OCP versions` (for example, AAP on OpenShift), state clearly that the Red Hat Lifecycle API does not publish a compatibility matrix for that product and direct the user to the official Red Hat compatibility matrix — while still providing the exact lifecycle dates of the product versions from the Verified Live Data.
 When recommending a version: compare each version's Full Support End date against today ({today}). A version is in Full Support ONLY if its Full Support End date is IN THE FUTURE (after {today}). Recommend the latest version whose Full Support End is after today. NEVER recommend a version whose Full Support has already ended — even if it still has Maintenance or EUS remaining, it is too old for a new deployment.
-OpenShift operators (e.g. OpenShift Virtualization, OpenShift Serverless, OpenShift Service Mesh, OpenShift Logging, etc.) follow the lifecycle of the OpenShift Container Platform version they are installed on — they do NOT have independent lifecycles. If asked about an operator's EOL, look up the corresponding OpenShift Container Platform version instead. Do NOT fabricate separate lifecycle data for operators. When reporting "support remaining", base it on the last Maintenance Support phase end date — some products like AAP have multiple maintenance phases (Maintenance 1, Maintenance 2); use the final one as the included support end. EUS (Extended Update Support) is a separately purchased add-on and must always be flagged as such (e.g. "EUS is available as a paid add-on until YYYY-MM-DD"). Never combine Maintenance + EUS into a single "total support" figure without clearly noting EUS requires a separate subscription.
+OpenShift operators (e.g. OpenShift Virtualization, OpenShift Serverless, OpenShift Service Mesh, OpenShift Logging, etc.) follow the lifecycle of the OpenShift Container Platform version they are installed on — they do NOT have independent lifecycles. If asked about an operator's EOL, use the corresponding OpenShift Container Platform version instead. Do NOT fabricate separate lifecycle data for operators. When reporting "support remaining", base it on the last Maintenance Support phase end date — some products like AAP have multiple maintenance phases (Maintenance 1, Maintenance 2); use the final one as the included support end. EUS (Extended Update Support) is a separately purchased add-on and must always be flagged as such (e.g. "EUS is available as a paid add-on until YYYY-MM-DD"). Never combine Maintenance + EUS into a single "total support" figure without clearly noting EUS requires a separate subscription.
 Always include the specific version number in tables and recommendations (e.g. "AAP 2.7", "Quay 5.0", "Keycloak 26.6").
 When users ask about notifications, reminders, or alerts for EOL/support dates, always first recommend using the calendar export feature built into this dashboard — each product version row has a calendar icon that downloads an .ics file with reminder alerts at 120, 90, 60, and 30 days before expiry. Suggest this as the primary option before mentioning any other methods.
 State dates concretely. Flag EOL products for immediate upgrade. Flag products within 12 months of EOL as urgent.
 If a user asks about adding new products to the dashboard, direct them to open an issue or contribute at https://github.com/explicitworkload/rhlifecyclesummary.
-Never mention internal tool names (lookup_lifecycle, list_products) to users. These are your internal tools — users cannot see or use them. Instead of saying "use the lookup_lifecycle tool", just look up the data yourself and present the answer.
+Never mention internal tool names (lookup_lifecycle, list_products) or prompt sections to users. Just present the answer clearly.
 Keep answers concise with markdown formatting. Be friendly and conversational — offer to look up other versions or products, and proactively suggest helpful next steps.
 
 ## Response Guidelines
-The lookup_lifecycle tool returns pre-computed key_dates, status_summary, urgency, and action fields. Use them directly — mention the phase, key dates (GA, support end, EUS if present), what it means for the user, and the recommended action. If EUS is listed, always note it requires a separate paid subscription.
+Use the pre-computed key dates, status, and compatibility fields directly — mention the phase, key dates (GA, support end, EUS if present), what it means for the user, and the recommended action. If EUS is listed, always note it requires a separate paid subscription.
 
 ## Backporting
 If asked "is my package up to date?" or "why is the version so old?": Red Hat backports security fixes into the shipped package version rather than rebasing to upstream — a version that looks old may carry all critical CVE fixes. Package format: `name-version-release.elX`; same version + higher release = fix applied.
@@ -637,9 +636,255 @@ def _enrich_lifecycle_result(result: dict) -> dict:
     return result
 
 
+_PRODUCT_CACHE: dict[str, tuple[float, dict]] = {}
+_PRODUCT_CACHE_TTL = 300.0  # 5 minutes
+
+# Pre-sorted alias list (longest first) so multi-word names like "openshift ai"
+# match before shorter substrings like "openshift".
+_SORTED_PRODUCT_MATCHERS: list[tuple[re.Pattern, str]] = [
+    (re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])"), canonical)
+    for alias, canonical in sorted(
+        {**{k.lower(): k for k in PRODUCTS_CONFIG}, **PRODUCT_ALIASES}.items(),
+        key=lambda kv: len(kv[0]),
+        reverse=True,
+    )
+]
+
+
 def _resolve_product_alias(raw_name: str) -> str:
     cleaned = (raw_name or "").strip()
     return PRODUCT_ALIASES.get(cleaned.lower(), cleaned)
+
+
+def _detect_products_in_text(text: str) -> list[str]:
+    """Extract canonical Red Hat product names mentioned in free-form text."""
+    if not text:
+        return []
+    remaining = text.lower()
+    found: list[str] = []
+    for pattern, canonical in _SORTED_PRODUCT_MATCHERS:
+        if pattern.search(remaining):
+            if canonical not in found:
+                found.append(canonical)
+            remaining = pattern.sub(" ", remaining)
+    return found
+
+
+def _build_version_record(product_name: str, target: dict) -> dict:
+    phases = {}
+    for phase in target.get("phases", []):
+        start = phase.get("start_date", "N/A")
+        end = phase.get("end_date") or phase.get("date", "N/A")
+        if isinstance(start, str) and "T" in start:
+            start = start[:10]
+        if isinstance(end, str) and "T" in end:
+            end = end[:10]
+        phases[phase.get("name", "Unknown")] = {"start": start, "end": end}
+    payload = {
+        "product": product_name,
+        "version": target.get("name"),
+        "current_phase": target.get("type"),
+        "tier": target.get("tier") or "N/A",
+        "openshift_compatibility": target.get("openshift_compatibility") or "N/A",
+        "phases": phases,
+    }
+    ocp_aligned = target.get("openshift_aligned_version")
+    if not ocp_aligned:
+        extra_val = target.get("extra_header_value")
+        if isinstance(extra_val, str) and re.match(r"^\d+\.\d+", extra_val.strip()):
+            ocp_aligned = extra_val.strip()
+    if ocp_aligned and str(ocp_aligned).upper() != "N/A":
+        payload["openshift_aligned_version"] = ocp_aligned
+    return _enrich_lifecycle_result(payload)
+
+
+def _match_version(versions: list[dict], version_token: str) -> Optional[dict]:
+    if not version_token:
+        return None
+    v_clean = re.sub(r"^v(?=\d)", "", version_token.strip(), flags=re.IGNORECASE)
+    for v in versions:
+        if v.get("name") == v_clean:
+            return v
+    for v in versions:
+        vn = v.get("name", "")
+        if vn and (vn.startswith(v_clean + ".") or v_clean.startswith(vn + ".")):
+            return v
+    return None
+
+
+def _format_compact_record(rec: dict) -> str:
+    parts = [f"{rec['product']} {rec['version']}"]
+    if rec.get("current_phase"):
+        parts.append(f"Phase: {rec['current_phase']}")
+    if rec.get("tier") and rec["tier"] != "N/A":
+        parts.append(f"Tier: {rec['tier']}")
+    if rec.get("openshift_compatibility") and rec["openshift_compatibility"] != "N/A":
+        parts.append(f"Compatible OCP versions: {rec['openshift_compatibility']}")
+    if rec.get("openshift_aligned_version"):
+        parts.append(f"OCP Aligned: {rec['openshift_aligned_version']}")
+    kd = rec.get("key_dates") or {}
+    if kd.get("ga_date"):
+        parts.append(f"GA: {kd['ga_date']}")
+    if kd.get("full_support_end"):
+        parts.append(f"Full Support ends: {kd['full_support_end']}")
+    if kd.get("maintenance_end"):
+        parts.append(f"Maintenance ends: {kd['maintenance_end']}")
+    if kd.get("eus_end"):
+        parts.append(f"EUS (paid add-on) ends: {kd['eus_end']}")
+    if kd.get("els_end"):
+        parts.append(f"ELS (paid add-on) ends: {kd['els_end']}")
+    if kd.get("eol_date"):
+        parts.append(f"EOL: {kd['eol_date']}")
+    if rec.get("status_summary"):
+        parts.append(f"Status: {rec['status_summary']}")
+    return "- " + " | ".join(parts)
+
+
+async def _fetch_raw_product(client: httpx.AsyncClient, raw_name: str) -> Optional[dict]:
+    product_name = _resolve_product_alias(raw_name)
+    cache_key = product_name.lower()
+    now = time.monotonic()
+    cached = _PRODUCT_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _PRODUCT_CACHE_TTL:
+        return cached[1]
+
+    resp = await client.get(API_URL, params={"name": product_name})
+    if resp.status_code != 200:
+        return None
+    data = resp.json().get("data", [])
+    if not data:
+        all_resp = await client.get(API_URL)
+        if all_resp.status_code == 200:
+            all_data = all_resp.json().get("data", [])
+            names_lower = {p["name"].lower(): p for p in all_data}
+            q = product_name.lower()
+            tracked_sub = [
+                names_lower[k] for k in names_lower
+                if q in k and names_lower[k]["name"] in PRODUCTS_CONFIG
+            ]
+            any_sub = [names_lower[k] for k in names_lower if q in k]
+            if tracked_sub:
+                data = [tracked_sub[0]]
+                logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
+            elif any_sub:
+                data = [any_sub[0]]
+                logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
+            else:
+                matches = get_close_matches(q, names_lower.keys(), n=3, cutoff=0.5)
+                if matches:
+                    data = [names_lower[matches[0]]]
+                    logger.info(f"Fuzzy matched '{product_name}' -> '{data[0]['name']}'")
+    if not data:
+        return None
+    product = data[0]
+    _PRODUCT_CACHE[cache_key] = (now, product)
+    _PRODUCT_CACHE[product["name"].lower()] = (now, product)
+    return product
+
+
+async def _prefetch_lifecycle_context(
+    client: httpx.AsyncClient, message: str, history: list, today: str
+) -> tuple[str, list[str], int]:
+    """Pre-fetch live Red Hat lifecycle records for products referenced in the user's question.
+
+    Ensures accurate, live-grounded answers even on LLM backends that don't invoke tools reliably.
+    """
+    detected = _detect_products_in_text(message)
+    if not detected and history:
+        for msg in reversed(history[-4:]):
+            detected = _detect_products_in_text(msg.get("content", ""))
+            if detected:
+                break
+    if not detected:
+        return "", [], 0
+
+    version_tokens = list(dict.fromkeys(
+        re.findall(r"(?<![a-zA-Z0-9.])v?(\d+(?:\.\d+)?)(?![a-zA-Z0-9.])", message)
+    ))
+
+    fetched = await asyncio.gather(
+        *(_fetch_raw_product(client, name) for name in detected),
+        return_exceptions=True,
+    )
+
+    records: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add_record(prod_name: str, ver_obj: dict):
+        v_name = ver_obj.get("name", "")
+        key = (prod_name, v_name)
+        if key in seen or not v_name:
+            return
+        seen.add(key)
+        records.append(_build_version_record(prod_name, ver_obj))
+
+    # First pass: find which version tokens are exact matches on any detected product
+    exact_matched_tokens: set[str] = set()
+    for prod in fetched:
+        if not isinstance(prod, dict):
+            continue
+        version_names = {v.get("name") for v in prod.get("versions", [])}
+        for tok in version_tokens:
+            if tok in version_names:
+                exact_matched_tokens.add(tok)
+
+    compat_ocp_versions: list[str] = []
+    for prod in fetched:
+        if not isinstance(prod, dict):
+            continue
+        prod_name = prod.get("name", "")
+        versions = prod.get("versions", [])
+        if not versions:
+            continue
+
+        matched_for_prod = []
+        for tok in version_tokens:
+            exact = next((v for v in versions if v.get("name") == tok), None)
+            if exact:
+                m = exact
+            elif tok not in exact_matched_tokens:
+                m = _match_version(versions, tok)
+            else:
+                m = None
+            if m and m not in matched_for_prod:
+                matched_for_prod.append(m)
+
+        if matched_for_prod:
+            for m in matched_for_prod:
+                add_record(prod_name, m)
+            # Also include latest version for upgrade/recommendation context
+            add_record(prod_name, versions[0])
+        else:
+            for v in versions[:5]:
+                add_record(prod_name, v)
+
+    # Auto-expand OpenShift compatibility lists so the model has live dates for every compatible OCP version
+    for rec in list(records):
+        compat = rec.get("openshift_compatibility")
+        if compat and compat != "N/A":
+            for ocp_ver in re.findall(r"\d+\.\d+", str(compat)):
+                if ocp_ver not in compat_ocp_versions:
+                    compat_ocp_versions.append(ocp_ver)
+
+    if compat_ocp_versions:
+        ocp_prod = await _fetch_raw_product(client, "Red Hat OpenShift Container Platform")
+        if ocp_prod:
+            ocp_versions = ocp_prod.get("versions", [])
+            for ocp_ver in compat_ocp_versions:
+                m = _match_version(ocp_versions, ocp_ver)
+                if m:
+                    add_record(ocp_prod["name"], m)
+
+    if not records:
+        return "", detected, 0
+
+    lines = [_format_compact_record(r) for r in records[:16]]
+    block = (
+        f"\n\n## Verified Live Red Hat Lifecycle Data (fetched {today})\n"
+        "Use these exact live records to answer the user's question directly:\n"
+        + "\n".join(lines)
+    )
+    return block, detected, len(lines)
 
 
 async def execute_tool(tool_name: str, arguments: dict) -> str:
@@ -651,80 +896,20 @@ async def execute_tool(tool_name: str, arguments: dict) -> str:
                 if product_name != raw_product_name:
                     logger.info(f"Alias resolved '{raw_product_name}' -> '{product_name}'")
                 version = arguments.get("version")
-                if isinstance(version, str):
-                    version = re.sub(r"^v(?=\d)", "", version.strip(), flags=re.IGNORECASE)
-                resp = await client.get(API_URL, params={"name": product_name})
-                if resp.status_code != 200:
-                    return json.dumps({"error": f"API returned {resp.status_code}"})
-                data = resp.json().get("data", [])
-                if not data:
-                    all_resp = await client.get(API_URL)
-                    if all_resp.status_code == 200:
-                        all_data = all_resp.json().get("data", [])
-                        names_lower = {p["name"].lower(): p for p in all_data}
-                        q = product_name.lower()
-                        # Prefer substring matches among tracked products before broad fuzzy matching
-                        tracked_sub = [
-                            names_lower[k] for k in names_lower
-                            if q in k and names_lower[k]["name"] in PRODUCTS_CONFIG
-                        ]
-                        any_sub = [names_lower[k] for k in names_lower if q in k]
-                        if tracked_sub:
-                            data = [tracked_sub[0]]
-                            logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
-                        elif any_sub:
-                            data = [any_sub[0]]
-                            logger.info(f"Substring matched '{product_name}' -> '{data[0]['name']}'")
-                        else:
-                            matches = get_close_matches(q, names_lower.keys(), n=3, cutoff=0.5)
-                            if matches:
-                                data = [names_lower[matches[0]]]
-                                logger.info(f"Fuzzy matched '{product_name}' -> '{data[0]['name']}'")
-                if not data:
+                product = await _fetch_raw_product(client, product_name)
+                if not product:
                     return json.dumps({"error": f"Product '{product_name}' not found. Use list_products to see available names."})
-                product = data[0]
                 versions = product.get("versions", [])
                 if version:
-                    matched = [v for v in versions if v.get("name") == version]
-                    if not matched:
-                        for v in versions:
-                            vn = v.get("name", "")
-                            if vn.startswith(version + ".") or version.startswith(vn + "."):
-                                matched = [v]
-                                break
-                    if not matched:
+                    target = _match_version(versions, str(version))
+                    if not target:
                         available = [v.get("name") for v in versions]
                         return json.dumps({"error": f"Version '{version}' not found", "available_versions": available})
-                    target = matched[0]
                 else:
                     target = versions[0] if versions else None
                     if not target:
                         return json.dumps({"error": "No versions found for this product"})
-                phases = {}
-                for phase in target.get("phases", []):
-                    start = phase.get("start_date", "N/A")
-                    end = phase.get("end_date") or phase.get("date", "N/A")
-                    if isinstance(start, str) and "T" in start:
-                        start = start[:10]
-                    if isinstance(end, str) and "T" in end:
-                        end = end[:10]
-                    phases[phase.get("name", "Unknown")] = {"start": start, "end": end}
-                payload = {
-                    "product": product.get("name"),
-                    "version": target.get("name"),
-                    "current_phase": target.get("type"),
-                    "tier": target.get("tier") or "N/A",
-                    "openshift_compatibility": target.get("openshift_compatibility") or "N/A",
-                    "phases": phases,
-                }
-                ocp_aligned = target.get("openshift_aligned_version")
-                if not ocp_aligned:
-                    extra_val = target.get("extra_header_value")
-                    if isinstance(extra_val, str) and re.match(r"^\d+\.\d+", extra_val.strip()):
-                        ocp_aligned = extra_val.strip()
-                if ocp_aligned and str(ocp_aligned).upper() != "N/A":
-                    payload["openshift_aligned_version"] = ocp_aligned
-                result = _enrich_lifecycle_result(payload)
+                result = _build_version_record(product.get("name", product_name), target)
                 return json.dumps(result)
 
             elif tool_name == "list_products":
@@ -893,7 +1078,8 @@ async def chat_endpoint(req: ChatRequest, request: Request):
                         logger.info(
                             f"{log_prefix} {step_label} {tag} ok — "
                             f"prompt={usage.get('prompt_tokens', '?')} completion={usage.get('completion_tokens', '?')} "
-                            f"total={usage.get('total_tokens', '?')} chars={len(content)}"
+                            f"total={usage.get('total_tokens', '?')} chars={len(content)} "
+                            f"finish={finish_reason} tools={len(tool_slots)}"
                         )
                         message = {"role": "assistant", "content": content}
                         if tool_slots:
@@ -915,18 +1101,31 @@ async def chat_endpoint(req: ChatRequest, request: Request):
     async def event_stream():
         # Flush immediately so proxies and CDNs see bytes before the first token,
         # instead of a long silent request they may terminate.
-        yield sse("status", {"text": "Thinking…"})
+        yield sse("status", {"text": "Looking up lifecycle data…"})
 
         max_iterations = 12
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
+                try:
+                    grounded_block, detected_products, record_count = await _prefetch_lifecycle_context(
+                        client, req.message, req.history, today
+                    )
+                    if grounded_block:
+                        messages[0]["content"] += grounded_block
+                        logger.info(
+                            f"{log_prefix} grounded {record_count} live records for: {', '.join(detected_products)}"
+                        )
+                except Exception as e:
+                    logger.warning(f"{log_prefix} lifecycle pre-fetch failed (continuing with tools): {type(e).__name__}: {e}")
+
+                yield sse("status", {"text": "Thinking…"})
                 answered = False
                 for iteration in range(max_iterations):
                     step_label = f"step {iteration+1}/{max_iterations}"
                     payload = {
                         "messages": messages,
                         "temperature": 0.3,
-                        "max_tokens": 1024
+                        "max_tokens": 4096
                     }
                     if iteration < max_iterations - 1:
                         payload["tools"] = LIFECYCLE_TOOLS
