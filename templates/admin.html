@@ -623,7 +623,7 @@
                     <table class="table table-sm table-admin mb-0">
                         <thead>
                             <tr>
-                                <th>Timestamp (UTC)</th>
+                                <th>Timestamp (GMT+8)</th>
                                 <th>Mode</th>
                                 <th>Subject</th>
                                 <th>Recipients</th>
@@ -708,7 +708,7 @@
                                 <th>Version</th>
                                 <th>Threshold</th>
                                 <th>Expiry Date</th>
-                                <th>Sent At (UTC)</th>
+                                <th>Sent At (GMT+8)</th>
                                 <th class="text-end">Reset</th>
                             </tr>
                         </thead>
@@ -955,7 +955,14 @@
 
     function shortDate(iso) {
         if (!iso) return '—';
-        return String(iso).replace('T', ' ').replace('Z', '');
+        const raw = String(iso).trim();
+        const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : raw.replace(' ', 'T') + 'Z';
+        const dt = new Date(normalized);
+        if (Number.isNaN(dt.getTime())) {
+            return raw.replace('T', ' ').replace('Z', '');
+        }
+        const gmt8 = new Date(dt.getTime() + 8 * 60 * 60 * 1000);
+        return gmt8.toISOString().slice(0, 19).replace('T', ' ');
     }
 
     // ==================== OVERVIEW ====================

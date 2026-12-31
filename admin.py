@@ -483,7 +483,7 @@ def create_admin_router(ctx: AdminContext) -> APIRouter:
                 "admin_email": ADMIN_EMAIL,
                 "cache": cache_info,
                 "llm": llm_info,
-                "server_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "server_utc": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S GMT+8"),
             },
             "product_catalog": product_catalog,
         }
